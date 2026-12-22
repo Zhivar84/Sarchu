@@ -25,6 +25,16 @@ See [OFFLINE.md](OFFLINE.md) for reproduction. Compressed Project Gutenberg cata
 
 `tools/bench_catalog.py` cycles through 10 fixed queries for one warm-up pass followed by 30 measured passes over one read transaction. Median 0.632 ms and p95 1.875 ms for 300 sequential retrievals with result hydration. No HTTP, concurrent writing or network time. Book editions may duplicate titles. The data source changes over time. Do not extrapolate these figures to full articles, a million URLs or a public server.
 
-## Before any VPS deployment
+## VPS isolated baseline (sanitized)
 
-Run `python3 tools/diagnose.py` on the target to see local OS, Python/SQLite capability, cgroup limits and disk. Keep host reports private. Separately record the provider's transfer quota, network location and latency from intended clients. Run the independent 10k/100k README benchmark in a disposable directory and compare with the application on representative licensed articles. No automatic purchase or deployment is configured.
+Tested on a separate Linux x86-64 VPS (Ubuntu `22.04.5 LTS`, `2 vCPU`, `~2.5 GiB MemAvailable` with no swap, `13G` free disk, no root/system changes, no host identifiers committed). Managed Python `3.12.16`, SQLite `3.55.0`.
+
+- `bash tools/check.sh` (without line-ending conversion after `.gitattributes`): passed (`ruff format`, `ruff check`, `mypy`, `pytest` 36/36 at `v6`, `evaluate.py` dev 21/21 median `0.16 ms` retrieval / `0.264 ms` overall, test 9/9 median `0.135 ms` / `0.265 ms`).
+- Air-gapped wheel bundle (`prepare_offline.sh` -> `install_offline.sh`, `--no-index --require-hashes`): SHA-256 verified, `pip check` clean, demo search returned `[1, 2]`.
+- Independent README FTS5 benchmark (`ulimit -v 1048576`):
+  - `N=10,000` (`66.8 MiB`, build `2.23 s`): `id` `0.135/0.215 ms`, `pair` `0.337/0.846 ms`, `common` `0.897/1.151 ms` (median/p95).
+  - `N=100,000` (`651.2 MiB`, build `25.29 s`): `id` `0.091/0.150 ms`, `pair` `1.519/1.864 ms`, `common` `8.284/10.786 ms` (median/p95).
+
+## Before any public deployment
+
+Run `python3 tools/diagnose.py` on the target to see local OS, Python/SQLite capability, cgroup limits and disk. Keep host reports private. Separately record the provider's transfer quota, network location and latency from intended clients. Review `ops/sarchu-web.service`, `ops/nginx-sarchu.conf` and `ops/RUNBOOK.md` before exposing any service. No automatic purchase or deployment is configured.

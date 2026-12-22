@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from .discovery import spell_suggest, suggest_terms
+from .metrics import MetricsCollector
 from .search import Search, StaleCursor, document, related, retrieve
 from .store import database, stats
 
@@ -25,14 +26,28 @@ class SuggestRequest(BaseModel):
 
 def create_app(path: Path) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    metrics = MetricsCollector()
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
+        started = time.monotonic()
         if request.method == "POST":
             size = request.headers.get("content-length", "")
             if not size.isdecimal() or len(size) > 6 or int(size) > 8192:
+                metrics.record(
+                    endpoint=request.url.path,
+                    status_code=413,
+                    duration_ms=(time.monotonic() - started) * 1000.0,
+                )
                 return JSONResponse({"detail": "body-size"}, status_code=413)
         response = await call_next(request)
+        route = request.scope.get("route")
+        route_label = getattr(route, "path", "/other")
+        metrics.record(
+            endpoint=route_label,
+            status_code=response.status_code,
+            duration_ms=(time.monotonic() - started) * 1000.0,
+        )
         response.headers.update(
             {
                 "Cache-Control": "no-store",
@@ -95,6 +110,10 @@ def create_app(path: Path) -> FastAPI:
     @app.get("/health/live")
     def live():
         return {"ok": True}
+
+    @app.get("/health/metrics")
+    def health_metrics():
+        return metrics.snapshot()
 
     @app.get("/health/ready")
     def ready():
