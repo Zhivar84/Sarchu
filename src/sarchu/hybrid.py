@@ -5,13 +5,17 @@ remains the authoritative baseline; any missing, stale, slow or failing semantic
 retriever degrades cleanly back to lexical results without raising an error.
 """
 
+import hashlib
 import math
 import sqlite3
 import time
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
-from .search import Search, document, retrieve
+from .search import WINDOW, Search, document, parse, retrieve
+from .text import normalize
 
 
 @dataclass(frozen=True)
@@ -98,6 +102,7 @@ class VectorIndex:
         query_vec: tuple[float, ...],
         *,
         limit: int = 50,
+        predicate: Callable[[int], bool] | None = None,
     ) -> tuple[list[int], int]:
         """Return unique doc IDs sorted by best valid chunk cosine, plus stale skipped count."""
         if len(query_vec) != self.config.dimension:
@@ -105,6 +110,7 @@ class VectorIndex:
         best_by_doc: dict[int, float] = {}
         stale_skipped = 0
         rev_cache: dict[int, int | None] = {}
+        allowed_cache: dict[int, bool] = {}
         for item in self._items:
             if item.config_version != self.config.version:
                 stale_skipped += 1
@@ -117,6 +123,11 @@ class VectorIndex:
             if rev_cache[item.doc_id] != item.revision:
                 stale_skipped += 1
                 continue
+            if predicate is not None:
+                if item.doc_id not in allowed_cache:
+                    allowed_cache[item.doc_id] = predicate(item.doc_id)
+                if not allowed_cache[item.doc_id]:
+                    continue
             score = _cosine(query_vec, item.vector)
             prev = best_by_doc.get(item.doc_id)
             if prev is None or score > prev:
@@ -140,6 +151,52 @@ def rrf_fuse(*ranked_lists: list[int], k: int = 60) -> list[tuple[int, float]]:
     return sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
 
 
+def _filter_clauses(request: Search) -> tuple[list[str], list[Any]]:
+    conditions: list[str] = []
+    params: list[Any] = []
+    filters = request.filters
+    if filters.topic:
+        conditions.append("EXISTS (SELECT 1 FROM topics t WHERE t.doc=d.id AND t.topic=?)")
+        params.append(filters.topic)
+    if filters.type:
+        conditions.append("d.kind=?")
+        params.append(filters.type)
+    if filters.available_offline:
+        conditions.append("d.level!='metadata'")
+    if request.languages:
+        conditions.append("d.lang IN (" + ",".join("?" for _ in request.languages) + ")")
+        params.extend(request.languages)
+    return conditions, params
+
+
+def _matches_filters(db: sqlite3.Connection, doc_id: int, request: Search) -> bool:
+    conditions, params = _filter_clauses(request)
+    if not conditions:
+        return db.execute("SELECT 1 FROM documents WHERE id=?", (doc_id,)).fetchone() is not None
+    sql = f"SELECT 1 FROM documents d WHERE d.id=? AND {' AND '.join(conditions)}"
+    return db.execute(sql, (doc_id, *params)).fetchone() is not None
+
+
+def _lexical_candidate_ids(
+    db: sqlite3.Connection,
+    request: Search,
+    *,
+    plan_sql: str,
+    pool_limit: int = WINDOW,
+) -> list[int]:
+    conditions = ["fts MATCH ?"]
+    params: list[Any] = [plan_sql]
+    extra_conds, extra_params = _filter_clauses(request)
+    conditions.extend(extra_conds)
+    params.extend(extra_params)
+    sql = (
+        "SELECT d.id FROM documents d JOIN fts ON fts.rowid=d.id "
+        f"WHERE {' AND '.join(conditions)} "
+        "ORDER BY bm25(fts,8.0,5.0,3.0,1.0),d.id LIMIT ?"
+    )
+    return [int(row[0]) for row in db.execute(sql, (*params, pool_limit)).fetchall()]
+
+
 def hybrid_retrieve(
     db: sqlite3.Connection,
     request: Search,
@@ -155,13 +212,23 @@ def hybrid_retrieve(
     degraded: list[str] = list(lexical["degraded"])
     retrievers: list[str] = list(lexical["retrievers"])
 
-    # Keep exact DOI and explicit quoted queries strictly on the lexical path.
-    if lexical["retrievers"] == ["doi"] or '"' in request.query or "«" in request.query:
+    # Keep exact DOI, explicit quoted queries and topic-only browses strictly lexical.
+    if (
+        lexical["retrievers"] != ["fts5"]
+        or '"' in request.query
+        or "«" in request.query
+        or not request.query.strip()
+    ):
         return lexical
     if embedder is None or vector_index is None:
         return lexical
     if embedder.config.version != vector_index.config.version:
         lexical["degraded"] = [*degraded, "semantic-version-mismatch"]
+        return lexical
+
+    plan = parse(request.query)
+    words = [" ".join(x.tokens) for x in plan.children]
+    if not words:
         return lexical
 
     try:
@@ -170,9 +237,18 @@ def hybrid_retrieve(
         if elapsed_ms > deadline_ms:
             lexical["degraded"] = [*degraded, "semantic-timeout"]
             return lexical
-        sem_ids, stale = vector_index.search(db, q_vec, limit=50)
+        # Filter semantic candidates on revision and ALL search constraints before limiting/fusing.
+        sem_ids, stale = vector_index.search(
+            db,
+            q_vec,
+            limit=WINDOW,
+            predicate=lambda doc_id: _matches_filters(db, doc_id, request),
+        )
         if stale:
             degraded.append("semantic-stale-skipped")
+        if (time.monotonic() - start) * 1000.0 > deadline_ms:
+            lexical["degraded"] = [*degraded, "semantic-timeout"]
+            return lexical
     except Exception:
         lexical["degraded"] = [*degraded, "semantic-unavailable"]
         return lexical
@@ -181,29 +257,54 @@ def hybrid_retrieve(
         lexical["degraded"] = degraded
         return lexical
 
-    lex_ids = [int(item["id"]) for item in lexical["items"]]
-    fused = rrf_fuse(lex_ids, sem_ids, k=rrf_k)[: request.limit]
+    lex_ids = _lexical_candidate_ids(db, request, plan_sql=plan.render(), pool_limit=WINDOW)
+    lex_set = set(lex_ids)
+    fused = rrf_fuse(lex_ids, sem_ids, k=rrf_k)
+
+    offset = int(request.cursor.split(".")[2]) if request.cursor is not None else 0
+    page_limit = min(request.limit, WINDOW - offset)
+    new_offset = offset + page_limit
+    version = str(lexical["index_version"])
+    signature = hashlib.sha256(request.model_dump_json(exclude={"cursor"}).encode()).hexdigest()[
+        :16
+    ]
+
     lex_by_id = {int(item["id"]): item for item in lexical["items"]}
     items = []
-    for doc_id, score in fused:
+    topics: Counter[str] = Counter()
+    for doc_id, score in fused[offset:new_offset]:
         if doc_id in lex_by_id:
             entry = dict(lex_by_id[doc_id])
-            entry["rrf_score"] = round(score, 6)
-            items.append(entry)
         else:
-            fetched = document(db, doc_id, request.query.split())
-            if fetched is not None:
-                if request.languages and fetched["lang"] not in request.languages:
-                    continue
-                if request.filters.type and fetched["type"] != request.filters.type:
-                    continue
-                if request.filters.available_offline and fetched["content_level"] == "metadata":
-                    continue
+            fetched = document(db, doc_id, words)
+            if fetched is None or not _matches_filters(db, doc_id, request):
+                continue
+            if doc_id not in lex_set:
                 fetched["matched_by"] = ["semantic"]
-                fetched["rrf_score"] = round(score, 6)
-                items.append(fetched)
+            entry = fetched
+        entry["rrf_score"] = round(score, 6)
+        items.append(entry)
+        topics.update(entry["topics"])
+
+    suggestions = [
+        {
+            "label": tag,
+            "reason": "topic",
+            "evidence_ids": [r["id"] for r in items if tag in r["topics"]],
+        }
+        for tag, _ in topics.most_common(7)
+        if tag != request.filters.topic and normalize(tag) != normalize(request.query)
+    ][:5]
+    next_cursor = (
+        f"{version}.{signature}.{new_offset}"
+        if len(fused) > new_offset and new_offset < WINDOW
+        else None
+    )
     retrievers.append("semantic")
     lexical["items"] = items
+    lexical["related"] = suggestions
+    lexical["next_cursor"] = next_cursor
+    lexical["truncated"] = len(fused) > new_offset and new_offset >= WINDOW
     lexical["retrievers"] = retrievers
     lexical["degraded"] = degraded
     return lexical

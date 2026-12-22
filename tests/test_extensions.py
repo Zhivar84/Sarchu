@@ -20,7 +20,7 @@ from sarchu.providers import (
     run_live_search,
 )
 from sarchu.research import synthesize_research
-from sarchu.search import Search
+from sarchu.search import Filters, Search
 from sarchu.store import database, ingest
 
 
@@ -204,3 +204,137 @@ def test_extractive_research_grouping_dates_injection_and_insufficient(tmp_path)
     with database(demo_db) as db:
         dres = synthesize_research(db, "مریم میرزاخانی", languages=["fa"])
         assert dres["status"] == "grounded" and dres["claims"][0]["url"]
+
+
+def test_hybrid_filters_before_limit_pagination_and_related(tmp_path):
+    cfg = VectorConfig(
+        model_id="mock", tokenizer_id="mock", pooling="mean", dimension=2, version="v1"
+    )
+
+    class StaticEmbedder:
+        config = cfg
+
+        def embed(self, text: str) -> tuple[float, ...]:
+            return (1.0, 0.0)
+
+    def doc(
+        url: str,
+        title: str,
+        text: str,
+        *,
+        lang: str = "en",
+        kind: str = "article",
+        level: str = "abstract",
+        topics: list[str] | None = None,
+    ) -> io.BytesIO:
+        return io.BytesIO(
+            (
+                json.dumps(
+                    {
+                        "url": url,
+                        "title": title,
+                        "lang": lang,
+                        "kind": kind,
+                        "text": "" if level == "metadata" else text,
+                        "license": "test-only",
+                        "content_level": level,
+                        "topics": topics or [],
+                    }
+                )
+                + "\n"
+            ).encode()
+        )
+
+    idx = VectorIndex(cfg)
+    with database(tmp_path / "h.db", write=True) as db:
+        # Insert 55 invalid semantic candidates (music/book/metadata/fa) ranked higher than valid doc.
+        for i in range(1, 56):
+            ingest(
+                db,
+                doc(
+                    f"https://example.org/invalid/{i}",
+                    f"Invalid {i}",
+                    "other",
+                    topics=["music"],
+                ),
+            )
+            idx.add(ChunkVector(i, 1, 0, "v1", (1.0, 0.0)))
+        # doc 56: wrong kind (book), topic math.
+        ingest(
+            db,
+            doc(
+                "https://example.org/book",
+                "Math Book",
+                "geometry",
+                kind="book",
+                topics=["math"],
+            ),
+        )
+        idx.add(ChunkVector(56, 1, 0, "v1", (0.99, 0.01)))
+        # doc 57: metadata only (not available_offline).
+        ingest(
+            db,
+            doc(
+                "https://example.org/meta",
+                "Math Metadata",
+                "",
+                level="metadata",
+                topics=["math"],
+            ),
+        )
+        idx.add(ChunkVector(57, 1, 0, "v1", (0.98, 0.02)))
+        # doc 58: valid semantic-only hit (lower cosine than the 55 invalid docs!).
+        ingest(
+            db,
+            doc(
+                "https://example.org/sem-valid",
+                "Semantic Valid",
+                "curved surface",
+                topics=["math", "topology"],
+            ),
+        )
+        idx.add(ChunkVector(58, 1, 0, "v1", (0.9, 0.1)))
+        # doc 59: valid lexical hit.
+        ingest(
+            db,
+            doc(
+                "https://example.org/lex-valid",
+                "Lexical Valid",
+                "alpha theorem",
+                topics=["math", "algebra"],
+            ),
+        )
+
+        req_p1 = Search(
+            query="alpha",
+            languages=["en"],
+            filters=Filters(type="article", available_offline=True, topic="math"),
+            limit=1,
+        )
+        p1 = hybrid_retrieve(db, req_p1, embedder=StaticEmbedder(), vector_index=idx)
+        assert "semantic" in p1["retrievers"]
+        assert [item["id"] for item in p1["items"]] == [58]
+        assert p1["next_cursor"] is not None
+        assert {r["label"] for r in p1["related"]} == {"topology"}
+
+        req_p2 = req_p1.model_copy(update={"cursor": p1["next_cursor"]})
+        p2 = hybrid_retrieve(db, req_p2, embedder=StaticEmbedder(), vector_index=idx)
+        assert [item["id"] for item in p2["items"]] == [59]
+        assert p2["next_cursor"] is None
+        assert {r["label"] for r in p2["related"]} == {"algebra"}
+
+        # Mismatched vector config version degrades cleanly to lexical results.
+        wrong_cfg = VectorConfig(
+            model_id="mock", tokenizer_id="mock", pooling="mean", dimension=2, version="v2"
+        )
+
+        class WrongEmbedder:
+            config = wrong_cfg
+
+            def embed(self, text: str) -> tuple[float, ...]:
+                return (1.0, 0.0)
+
+        deg = hybrid_retrieve(db, req_p1, embedder=WrongEmbedder(), vector_index=idx)
+        assert deg["retrievers"] == ["fts5"]
+        assert "semantic-version-mismatch" in deg["degraded"]
+        assert [item["id"] for item in deg["items"]] == [59]
