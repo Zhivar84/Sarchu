@@ -129,7 +129,7 @@ def apply_fetch_outcome(
     outcome: FetchOutcome,
     *,
     now: float,
-    revisit_seconds: float = DEFAULT_REVISIT_SECONDS,
+    revisit_seconds: float | None = None,
     error_threshold: int = DEFAULT_SOURCE_ERROR_THRESHOLD,
     jitter_seconds: float = 0.0,
 ) -> str:
@@ -137,11 +137,33 @@ def apply_fetch_outcome(
     ts = _check_now(now)
     if error_threshold < 1:
         raise ValueError("invalid-threshold")
+    if revisit_seconds is not None and (
+        isinstance(revisit_seconds, bool)
+        or not isinstance(revisit_seconds, (int, float))
+        or not math.isfinite(revisit_seconds)
+        or revisit_seconds < 0
+    ):
+        raise ValueError("invalid-revisit")
     canon = canonical(item.url)
     directives = parse_robots_directives(outcome.x_robots_tags)
     noindex = outcome.meta_robots_noindex or directives.noindex
 
     if outcome.status == 304:
+        if noindex:
+            with db:
+                _reset_source_error(db, lease.origin)
+                db.execute("DELETE FROM crawl_validators WHERE url=?", (canon,))
+            delete(db, canon, reason="publisher-noindex")
+            _mark_skipped(
+                db,
+                item,
+                lease,
+                bytes_received=outcome.bytes_received,
+                now=ts,
+                reason="publisher-noindex",
+            )
+            return "removed-noindex"
+        wait_304 = DEFAULT_REVISIT_SECONDS if revisit_seconds is None else float(revisit_seconds)
         with db:
             db.execute(
                 """INSERT INTO crawl_validators(
@@ -161,13 +183,27 @@ def apply_fetch_outcome(
             lease,
             bytes_received=outcome.bytes_received,
             now=ts,
-            next_attempt_at=ts + revisit_seconds,
+            next_attempt_at=ts + wait_304 + jitter_seconds,
             last_error="",
             reset_attempts=True,
         )
         return "not-modified"
 
     if outcome.status is not None and 200 <= outcome.status <= 299:
+        if noindex:
+            with db:
+                _reset_source_error(db, lease.origin)
+                db.execute("DELETE FROM crawl_validators WHERE url=?", (canon,))
+            delete(db, canon, reason="publisher-noindex")
+            _mark_skipped(
+                db,
+                item,
+                lease,
+                bytes_received=outcome.bytes_received,
+                now=ts,
+                reason="publisher-noindex",
+            )
+            return "removed-noindex"
         with db:
             _reset_source_error(db, lease.origin)
             db.execute(
@@ -181,17 +217,18 @@ def apply_fetch_outcome(
                      not_found_count=0""",
                 (canon, outcome.etag, outcome.last_modified, ts),
             )
-        if noindex:
-            delete(db, canon, reason="publisher-noindex")
-            _mark_skipped(
+        if revisit_seconds is not None:
+            _reschedule_pending(
                 db,
                 item,
                 lease,
                 bytes_received=outcome.bytes_received,
                 now=ts,
-                reason="publisher-noindex",
+                next_attempt_at=ts + float(revisit_seconds) + jitter_seconds,
+                last_error="",
+                reset_attempts=True,
             )
-            return "removed-noindex"
+            return "ok"
         complete(db, item, lease, bytes_received=outcome.bytes_received, now=ts)
         return "ok"
 

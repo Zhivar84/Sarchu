@@ -17,6 +17,7 @@ from sarchu.refresh import (
     process_outbox,
     reset_stale_outbox,
 )
+from sarchu.search import Search, retrieve
 from sarchu.store import database, delete, ingest, tombstones_since
 
 UA = "SarchuBot/0.2 (+mailto:ops@example.org)"
@@ -214,3 +215,82 @@ def test_outbox_idempotency_superseded_and_delete_propagation(tmp_path):
             db.execute("UPDATE outbox SET status='leased' WHERE status='pending'")
         assert reset_stale_outbox(db) == 1
         assert process_outbox(db, flaky, now=T0 + 35)["done"] == 1
+
+
+def test_periodic_200_revisit_and_304_noindex_vs_normal(tmp_path):
+    with database(tmp_path / "db", write=True) as db:
+        origin = "https://periodic.example"
+        _setup_source(db, origin)
+
+        # Periodic 200 reschedules once after revisit_seconds and resets attempts.
+        url = f"{origin}/article"
+        ingest(db, _doc(url, "alpha content"))
+        assert enqueue(db, url, now=T0).accepted
+        _, item, lease = lease_next(db, now=T0)
+        assert item and lease
+        assert (
+            apply_fetch_outcome(
+                db,
+                item,
+                lease,
+                FetchOutcome(status=200, bytes_received=100, etag='"v1"'),
+                now=T0,
+                revisit_seconds=120,
+            )
+            == "ok"
+        )
+        assert db.execute("SELECT attempts FROM crawl_queue WHERE url=?", (url,)).fetchone()[0] == 0
+        assert lease_next(db, now=T0 + 119)[1] is None
+        _, due_item, due_lease = lease_next(db, now=T0 + 120)
+        assert due_item and due_lease and due_item.attempts == 1
+        # Leased once: immediate second lease returns nothing.
+        assert lease_next(db, now=T0 + 120)[1] is None
+
+        # Invalid negative revisit interval fails fast.
+        import pytest
+
+        with pytest.raises(ValueError):
+            apply_fetch_outcome(
+                db,
+                due_item,
+                due_lease,
+                FetchOutcome(status=200, bytes_received=0),
+                now=T0 + 120,
+                revisit_seconds=-1,
+            )
+
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        # Normal 304 keeps the document indexed and schedules the next check.
+        assert (
+            apply_fetch_outcome(
+                db,
+                due_item,
+                due_lease,
+                FetchOutcome(status=304, bytes_received=0),
+                now=T0 + 120,
+                revisit_seconds=300,
+            )
+            == "not-modified"
+        )
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        assert retrieve(db, Search(query="alpha"))["items"]
+        assert lease_next(db, now=T0 + 419)[1] is None
+        _, ni_item, ni_lease = lease_next(db, now=T0 + 420)
+        assert ni_item and ni_lease
+
+        # 304 with X-Robots-Tag: noindex removes document and validators immediately.
+        assert (
+            apply_fetch_outcome(
+                db,
+                ni_item,
+                ni_lease,
+                FetchOutcome(status=304, bytes_received=0, x_robots_tags=("noindex",)),
+                now=T0 + 420,
+                revisit_seconds=300,
+            )
+            == "removed-noindex"
+        )
+        assert not retrieve(db, Search(query="alpha"))["items"]
+        assert get_validators(db, url) is None
+        assert queue_stats(db, origin=origin)["skipped"] == 1
+        assert tombstones_since(db, 0)[0]["reason"] == "publisher-noindex"
