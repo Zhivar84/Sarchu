@@ -1,20 +1,62 @@
-# Sarchu · checkpoint 5
+<div dir="rtl" lang="fa">
 
-Use the Git branch **feat/offline-search**. Read README.md for the full Persian roadmap.
-Python 3.12 with SQLite FTS5, uv. No network calls from the importer.
-Run from the root:
+# تحویل Sarchu · نسخهٔ ۰٫۲
+
+**نقطهٔ ادامه** · شاخهٔ `feat/offline-search` در [مخزن Sarchu](https://github.com/Zhivar84/Sarchu/tree/feat/offline-search) · اولین کار توسعه‌ای بعدی **P04-1** با منابع ساختگی و شبکهٔ غیرفعال
+
+هستهٔ متنی و رابط محلی اجرا می‌شوند. برای شروع جلسهٔ بعد فقط همین فایل را بخوانید، سپس در صورت نیاز [فاز ۰۴](README.md#p04) و [سیاست خزش](README.md#collect) را باز کنید. تا زمانی که این شاخه ادغام نشده، شاخهٔ اصلی به‌تنهایی کد برنامه را ندارد. اگر قبلاً ادغام شده، از آخرین نسخهٔ شاخهٔ اصلی که این تغییرات را دارد ادامه دهید.
+
+## متن آماده برای ایجنت بعدی
+
+> از شاخهٔ `feat/offline-search` پروژهٔ Zhivar84/Sarchu ادامه بده. ابتدا `HANDOFF.md` را بخوان و `bash tools/check.sh` را اجرا کن. نزدیک‌ترین کار مستقل، بخش سیاست منبع و زمان‌بندی P04-1 است. جدول sources از قبل وجود دارد. یک مهاجرت سازگار برای سیاست منبع، تصمیم مجوز، حد درخواست و بایت و توقف سراسری بنویس. ساعت و پاسخ robots را در آزمون شبیه‌سازی کن و فعلاً درخواست واقعی به اینترنت نفرست. حالت محلی را مستقل نگه دار. تست رد منبع ناشناس، اتمام بودجه، اولویت دستور محدودکننده‌تر، توقف و ادامه را اضافه کن. بعد از هر بخش سالم، تغییرات را همراه با وضعیت HANDOFF.md پوش کن. کارهای نیازمند VPS یا مجوز منبع را جدا گزارش کن. اگر زمان داشتی P04-2 را با ورودی محلی و آزمون ادامه بده.
+
+## راه‌اندازی از صفر
+
+نیاز به Python 3.12، SQLite با FTS5 و پشتیبانی از RETURNING، ابزار uv و برای اجرای اسکریپت آزمون Bash است. از محیط کار فعلی که تغییر ثبت‌نشده دارد جداگانه clone کنید.
+
+<div dir="ltr">
 
 ```bash
+git clone --branch feat/offline-search https://github.com/Zhivar84/Sarchu.git
+cd Sarchu
+git log -1 --oneline
 uv sync --frozen
+bash tools/check.sh
 uv run --frozen sarchu import examples/demo.jsonl
 uv run --frozen sarchu verify
-uv run --frozen pytest -q
+uv run --frozen sarchu search 'مقاله درباره مریم میرزاخانی'
+uv run --frozen sarchu serve
 ```
 
-Storage and CLI implemented (P01). Input examples under examples/ with NOTICE. Import is local and replayable. Use a disposable database for testing tombstones. P02 lexical retrieval, local HTTP API, exact phrases, DOI and shared tags now work. P03 web UI runs at http://127.0.0.1:8790/ with local assets. Offline installation guide and 10k catalog test are in docs/OFFLINE.md. Evaluation in docs/BASELINE.md. Next task is P00 target capacity and permissions, then P04 with mocked sources only. Existing v1 databases require a backup and sarchu verify to migrate before serving. VPS and corpus validation in P00 remain outstanding. No deployment.
+</div>
 
-Run `uv run --frozen sarchu search 'مریم میرزاخانی'` or `uv run --frozen sarchu serve` on 127.0.0.1:8790. POST /v1/search with {"query":"Maryam Mirzakhani"} then GET /v1/documents/1 and /v1/documents/1/related. No live search, generated answers or embeddings. See tests/test_search.py for failure modes. Ingest and serve from separate processes using the same --db path. One importer at a time.
+در [مرورگر همان دستگاه](http://127.0.0.1:8790/) نتیجهٔ فارسی و انگلیسی را باز کنید. اگر فقط فایل ZIP سورس را دارید، آن را استخراج کنید و از `uv sync` به بعد اجرا کنید. برای نصب بدون اینترنت، خواندن فایل محلی، دسترسی شخصی به VPS و آزمون کاتالوگ، [راهنمای اجرا](docs/OFFLINE.md) را ببینید.
 
-Browser check (optional Python Playwright with Chromium installed) while the demo runs: `python3 tools/browser_smoke.py`. Tested 390px and 1280px with all non-local requests blocked. Font attribution is in src/sarchu/web/OFL.txt.
+## چه چیزی واقعاً کار می‌کند؟
 
-Verified clean v2 offline install. 14 tests, 30 fixture cases, two browser widths and separate 10k book metadata run. See docs/BASELINE.md.
+| قسمت | وضعیت و محل کد |
+|---|---|
+| ورود و نسخه‌بندی | `src/sarchu/store.py` و `schema.sql` · ورودی JSONL محدود، پردازش دسته‌ای، منبع، نسخه و digest، حذف پایدار در همان پایگاه و نمایهٔ چندستونی |
+| جست‌وجو | `text.py` و `search.py` · فارسی و انگلیسی، گیومه، شناسهٔ DOI، کلمات فنی، BM25، فیلترها، صفحه‌بندی تا صد نتیجه و پیشنهاد از برچسب‌های مشترک |
+| رابط و API | `api.py` و `web/` · فقط محلی، رابط راست‌به‌چپ، مطالعهٔ متن موجود، نمایش منبع، نسخهٔ موبایل، دارایی‌ها و فونت داخلی |
+| بررسی | `tests/`، `tools/check.sh`، `tools/evaluate.py` و [نتایج](docs/BASELINE.md) · ۱۵ آزمون، ۳۰ پرسش و آزمون مرورگر روی دو اندازه |
+| نصب و داده | `tools/prepare_offline.sh` و `install_offline.sh` · بستهٔ wheel مخصوص سکوی مقصد. `tools/catalog.py` ورودی CSV معمولی یا فشردهٔ فرادادهٔ گوتنبرگ را می‌خواند |
+
+درگاه‌های فعلی شامل `GET /health/live`، `GET /health/ready`، `GET /v1/explore`، `POST /v1/search`، `GET /v1/documents/{id}` و زیرمسیر `/related` است. ورودی حداقلی جست‌وجو `{"query":"مریم میرزاخانی"}` است. در صورت تغییر نمایه، نشانگر قدیمی پاسخ ۴۰۹ می‌گیرد. فهرست کامل قابلیت‌های برنامه‌ریزی‌شده در README به معنی فعال بودن آن‌ها نیست.
+
+### وضعیت کارهای باز
+
+- **P00-1 و P00-2** — در محیط توسعه آزمایش انجام شده، اما کسی به VPS کاربر متصل نشده است. `python3 tools/diagnose.py` گزارش محلی می‌دهد. گزارش را عمومی نکنید. سهمیهٔ ترافیک، دسترسی کاربران به محل سرور و آزمون ظرفیت باید روی همان مقصد بررسی شوند.
+- **P00-3** — منابع فعلی شامل ۲۱ چکیدهٔ گزینش‌شدهٔ ویکی‌پدیا با ذکر منبع و ابزار فهرست محلی گوتنبرگ است. برای چهار حوزه، بررسی مجوز دو منبع مستقل در هر حوزه هنوز باز است. تا آن زمان پایگاه واقعی وب ایجاد نشده است.
+- **P01 تا P03** — مسیر اصلی پیاده‌سازی شده است. آزمایش مقیاس روی ۱۰ هزار رکورد فراداده انجام گرفت. فقط ۲۱ چکیده در مخزن همراه برنامه است. پذیرش نهایی فاز ۰۳ با ۱۰ هزار متن واقعی دارای اجازهٔ مطالعه و کار روی VPS هنوز مانده است. بستهٔ نصب فقط برای لینوکس x86-64 و CPython 3.12 آزمایش شد.
+- **P04 به بعد** — خزش واقعی، مدیریت سیاست دسترسی، همگام‌سازی بین میزبان‌ها، بازیابی برداری، جست‌وجوی آنلاین و پاسخ مولد هنوز ساخته نشده‌اند. رابطه‌ها از برچسب دستی می‌آیند. کیفیت ۳۰ پرسش برای نتیجه‌گیری دربارهٔ کل وب کافی نیست.
+
+### نکات مهم برای حفظ کار فعلی
+
+1. نام پیش‌فرض پایگاه `data/sarchu.sqlite3` است. گزینهٔ `--db` پیش از نام فرمان می‌آید. فقط یک نویسنده داشته باشید. برای پایگاه نسخهٔ ۱، سرویس را متوقف و پشتیبان سازگار تهیه کنید. اجرای `sarchu verify` در نسخهٔ فعلی مهاجرت به نسخهٔ ۲ و بازسازی متن نرمال‌شده را نیز انجام می‌دهد. فقط فرادادهٔ نسخهٔ جاریِ قدیمی قابل بازیابی است.
+2. مقدار `allow_crawl` و سقف بایت منبع تازه صفرند. ورود دستی به معنی صدور مجوز خزش نیست. ورودی را از فایل‌های مجاز بگیرید. فهرست حذف‌ها هنوز میان پایگاه‌ها همگام نمی‌شود.
+3. رابط فقط به `127.0.0.1` گوش می‌دهد. آن را بدون احراز هویت، محدودیت نرخ و کنترل استقرار به اینترنت عمومی باز نکنید. پیوند منبع خارجی فقط با انتخاب کاربر باز می‌شود. در حالت محلی سلامت آن پیوند به‌صورت آنلاین بررسی نمی‌شود.
+4. هنگام تست، Starlette برای استفاده از httpx در TestClient هشدار تغییر آینده می‌دهد. به‌روزرسانی وابستگی آزمون را جداگانه بررسی کنید. تست‌ها با فایل قفل فعلی گذشتند.
+5. برای تغییرات نسخهٔ بعد، پوشه‌های داده، گزارش‌های خصوصی، محیط مجازی و بسته‌های دانلودشده را وارد Git نکنید. پیش از تحویل، `git status -sb` و آخرین شناسهٔ راه‌دور را با نسخهٔ محلی مقایسه کنید.
+
+</div>

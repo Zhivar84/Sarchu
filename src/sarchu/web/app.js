@@ -157,6 +157,7 @@ async function read(id,remember=true) {
     const source=element("a","مشاهدهٔ منبع اصلی در اینترنت ↗","source");
     source.target="_blank";source.rel="noreferrer";source.href=doc.source_url;
     panel.append(source);
+    panel.append(element("small","دسترسی به صفحهٔ اصلی بررسی نشده است. اگر پیوند باز نشد، نسخهٔ محلی اینجا در دسترس می‌ماند."));
   } catch {
     if(op===reading) panel.replaceChildren(heading("این سند دیگر در دسترس نیست."));
     return;

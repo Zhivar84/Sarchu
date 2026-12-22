@@ -158,3 +158,11 @@ def test_window(local):
         seen.update(r["id"] for r in page["items"])
         token = page["next_cursor"]
     assert token is None and page["truncated"] and len(seen) == 100
+
+
+def test_query_plan():
+    from sarchu.search import parse
+
+    plan = parse('about "ice tea" OR milk')
+    assert plan.children[0].tokens == ("ice", "tea")
+    assert plan.render() == '"ice tea" AND "or" AND "milk"'

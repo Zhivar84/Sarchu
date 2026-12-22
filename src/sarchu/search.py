@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -39,7 +40,26 @@ class StaleCursor(ValueError):
     pass
 
 
-def parse(query: str) -> list[str]:
+@dataclass(frozen=True)
+class Literal:
+    """One safe atom of the query grammar. Multiple tokens indicate an ordered phrase."""
+
+    tokens: tuple[str, ...]
+
+    def render(self) -> str:
+        # Keep quoting here, even if a future tokenizer permits literal punctuation.
+        return '"' + " ".join(self.tokens).replace('"', '""') + '"'
+
+
+@dataclass(frozen=True)
+class AllOf:
+    children: tuple[Literal, ...]
+
+    def render(self) -> str:
+        return " AND ".join(child.render() for child in self.children)
+
+
+def parse(query: str) -> AllOf:
     """Compile explicit phrases and terms. Never pass user syntax to MATCH."""
     q = query.replace("«", '"').replace("»", '"')
     if q.count('"') % 2:
@@ -57,7 +77,7 @@ def parse(query: str) -> list[str]:
     words = list(dict.fromkeys(terms or fallback))
     if sum(len(w.split()) for w in words) > 16:
         raise ValueError("too-many-terms")
-    return words
+    return AllOf(tuple(Literal(tuple(word.split())) for word in words))
 
 
 def snippet(text: str, words: list[str], width: int = 236) -> str:
@@ -107,24 +127,23 @@ def document(
 def related(db: sqlite3.Connection, doc_id: int) -> list[dict]:
     # Only shared, explicit topic labels. Do not infer identity or coauthorship.
     rows = db.execute(
-        """SELECT b.doc,d.title,d.lang, count(*) AS overlap
-       FROM topics a JOIN topics b ON b.topic=a.topic
-       JOIN documents d ON d.id=b.doc
-       WHERE a.doc=? AND b.doc!=?
-       GROUP BY b.doc ORDER BY overlap DESC, d.id LIMIT 6""",
+        """WITH matches AS (
+            SELECT b.doc, count(*) AS overlap
+            FROM topics a JOIN topics b ON b.topic=a.topic
+            WHERE a.doc=? AND b.doc!=?
+            GROUP BY b.doc ORDER BY overlap DESC, b.doc LIMIT 6
+        )
+        SELECT d.id,d.title,d.lang,d.topics FROM matches m
+        JOIN documents d ON d.id=m.doc ORDER BY m.overlap DESC, m.doc""",
         (doc_id, doc_id),
     ).fetchall()
     tags = {r[0] for r in db.execute("SELECT topic FROM topics WHERE doc=?", (doc_id,))}
     return [
         dict(
-            id=r["doc"],
+            id=r["id"],
             title=r["title"],
             lang=r["lang"],
-            shared_topics=sorted(
-                tags.intersection(
-                    t[0] for t in db.execute("SELECT topic FROM topics WHERE doc=?", (r["doc"],))
-                )
-            ),
+            shared_topics=sorted(tags.intersection(json.loads(r["topics"]))),
         )
         for r in rows
     ]
@@ -152,7 +171,8 @@ def retrieve(db: sqlite3.Connection, request: Search) -> dict[str, Any]:
         raise ValueError("invalid-language")
     doi = request.query.lower().removeprefix("https://doi.org/")
     exact = bool(DOI.fullmatch(doi))
-    words = [] if exact else parse(request.query)
+    plan = AllOf(()) if exact else parse(request.query)
+    words = [" ".join(x.tokens) for x in plan.children]
     filters = request.filters
     conditions = []
     params: list[Any] = []
@@ -164,7 +184,7 @@ def retrieve(db: sqlite3.Connection, request: Search) -> dict[str, Any]:
     elif words:
         source += " JOIN fts ON fts.rowid=d.id"
         conditions.append("fts MATCH ?")
-        params.append(" AND ".join('"' + w + '"' for w in words))
+        params.append(plan.render())
         order = "bm25(fts,8.0,5.0,3.0,1.0),d.id"
     elif not filters.topic:
         raise ValueError("empty-query")
