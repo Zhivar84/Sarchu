@@ -85,3 +85,30 @@ def test_sample(tmp_path):
         verify(db)
     with database(tmp_path / "db") as db, pytest.raises(sqlite3.OperationalError):
         db.execute("DELETE FROM documents")
+
+
+def test_migration_and_history(tmp_path):
+    path = tmp_path / "v1.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        # Simulate the original layout without revision metadata.
+        with db:
+            db.execute("DROP TABLE revisions")
+            db.execute("DROP TABLE sources")
+            db.execute("PRAGMA user_version=1")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert tuple(db.execute("SELECT * FROM sources").fetchone()) == (
+            "https://example.org",
+            0,
+            0,
+        )
+        ingest(db, data(dict(DOC, text="نسخه دوم")))
+        assert [x[0] for x in db.execute("SELECT version FROM revisions ORDER BY version")] == [
+            1,
+            2,
+        ]
+        delete(db, DOC["url"])
+        assert db.execute("SELECT count(*) FROM revisions").fetchone()[0] == 0

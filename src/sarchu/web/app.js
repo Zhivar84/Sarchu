@@ -143,6 +143,8 @@ async function read(id,remember=true) {
     const doc=await request("/v1/documents/"+id);
     if(op!==reading) return;
     panel.replaceChildren(heading(doc.title),metadata(doc));
+    if(!doc.fetched_at) panel.append(element("small","تاریخ دریافت ثبت نشده است."));
+    if(doc.type==="book" && doc.aliases.length) panel.append(mixed("p",doc.aliases.join(" · ")));
     panel.append(mixed("p",doc.text||"فقط مشخصات این سند ذخیره شده است."));
     for(const tag of doc.topics) panel.append(button(tag,()=>start("",tag),"tag"));
     panel.append(mixed("small",doc.license));

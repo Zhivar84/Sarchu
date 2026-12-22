@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 1
+SCHEMA = 2
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -115,7 +115,11 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
         ):
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(Path(__file__).with_name("schema.sql").read_text("utf-8"))
-        elif (
+            version = 1
+        if write and version == 1:
+            migrate_v1(db)
+            version = SCHEMA
+        if (
             version != SCHEMA
             or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='search_rows'").fetchone()
         ):
@@ -125,6 +129,60 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
         yield db
     finally:
         db.close()
+
+
+def project(db, docid, title, aliases, topics, text):
+    db.execute(
+        "INSERT INTO search_rows VALUES(?,?,?,?,?)",
+        (
+            docid,
+            normalize(title),
+            normalize(" ".join(aliases)),
+            normalize(" ".join(topics)),
+            normalize(text),
+        ),
+    )
+
+
+def record_version(db, docid, url):
+    parsed = urlsplit(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    db.execute("INSERT OR IGNORE INTO sources(origin) VALUES(?)", (origin,))
+    db.execute(
+        """INSERT INTO revisions(doc,version,source,digest,license,fetched_at)
+                  SELECT id,revision,?,digest,license,fetched_at FROM documents WHERE id=?""",
+        (origin, docid),
+    )
+
+
+def migrate_v1(db: sqlite3.Connection):
+    """Atomic upgrade. v1 retained the current version only, so never invent older history."""
+    expected = {"documents", "search_rows", "topics", "fts", "tombstones", "state"}
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables):
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE sources(
+                      origin TEXT PRIMARY KEY, allow_crawl INTEGER NOT NULL DEFAULT 0,
+                      daily_byte_limit INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE revisions(
+                      doc INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                      version INTEGER NOT NULL, source TEXT NOT NULL REFERENCES sources(origin),
+                      digest TEXT NOT NULL, license TEXT NOT NULL, fetched_at TEXT,
+                      PRIMARY KEY (doc,version)) WITHOUT ROWID""")
+        db.execute("DELETE FROM search_rows")
+        for r in db.execute("SELECT * FROM documents"):
+            record_version(db, r["id"], r["url"])
+            project(
+                db,
+                r["id"],
+                r["title"],
+                json.loads(r["aliases"]),
+                json.loads(r["topics"]),
+                r["body"],
+            )
+        db.execute("PRAGMA user_version=2")
 
 
 def upsert(db: sqlite3.Connection, d: Document) -> str:
@@ -161,16 +219,8 @@ def upsert(db: sqlite3.Connection, d: Document) -> str:
     if old:
         db.execute("DELETE FROM search_rows WHERE id=?", (docid,))
         db.execute("DELETE FROM topics WHERE doc=?", (docid,))
-    db.execute(
-        "INSERT INTO search_rows VALUES(?,?,?,?,?)",
-        (
-            docid,
-            normalize(d.title),
-            normalize(" ".join(d.aliases)),
-            normalize(" ".join(d.topics)),
-            normalize(d.text),
-        ),
-    )
+    record_version(db, docid, d.url)
+    project(db, docid, d.title, d.aliases, d.topics, d.text)
     db.executemany("INSERT INTO topics VALUES(?,?)", ((docid, t) for t in d.topics))
     return "updated" if old else "inserted"
 
@@ -246,4 +296,8 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
             "SELECT 1 FROM documents d LEFT JOIN search_rows s ON d.id=s.id WHERE s.id IS NULL LIMIT 1"
         ).fetchone():
             raise ValueError("Missing search projection")
+        if db.execute("""SELECT 1 FROM documents d LEFT JOIN revisions r
+                ON r.doc=d.id AND r.version=d.revision AND r.digest=d.digest
+                WHERE r.doc IS NULL LIMIT 1""").fetchone():
+            raise ValueError("Missing or stale revision")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")

@@ -1,4 +1,4 @@
-"""Version 1 of the text projection. Rebuild projections on normalization changes."""
+"""Version 2 of the text projection. Rebuild projections on normalization changes."""
 
 import re
 import unicodedata
@@ -15,4 +15,5 @@ def normalize(text: str) -> str:
     text = MARKS.sub("", text)
     text = TECH.sub(lambda m: TECH_MAP[m[0]], text)
     text = re.sub(r"\b(ن?می)[ \u200c]+(?=[آ-ی])", r"\1", text)
+    text = re.sub(r"\bجست[ \u200c]*و[ \u200c]*جوی?\b", "جستجو", text)
     return " ".join(WORD.findall(text.replace("\u200c", " ")))

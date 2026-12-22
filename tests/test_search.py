@@ -129,3 +129,32 @@ def test_local_ui_and_topics(local):
     assert info["kinds"] == ["article"] and info["count"] == 21
     assert info["examples"][0] == "مریم میرزاخانی"
     assert info["topics"]
+
+
+def test_persian_compound(local):
+    client, _ = local
+    for term in ("جست‌وجو", "جست و جو", "جستجو", "جستجوی"):
+        assert query(client, term, languages=["fa"])["items"][0]["title"] == "موتور جستجوی وب"
+
+
+def test_window(local):
+    client, path = local
+    with database(path, write=True) as db, db:
+        for i in range(110):
+            upsert(
+                db,
+                Document(
+                    title="common",
+                    url=f"https://example.org/{i}",
+                    lang="en",
+                    license="test",
+                    content_level="metadata",
+                ),
+            )
+    token = None
+    seen = set()
+    for _ in range(5):
+        page = query(client, "common", filters={"type": "article"}, limit=20, cursor=token)
+        seen.update(r["id"] for r in page["items"])
+        token = page["next_cursor"]
+    assert token is None and page["truncated"] and len(seen) == 100
