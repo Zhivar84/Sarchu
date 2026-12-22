@@ -1,0 +1,36 @@
+{
+  "benchmark": "README independent SQLite FTS5 benchmark (P00-2)",
+  "environment": {
+    "os": "Ubuntu 22.04.5 LTS",
+    "arch": "x86_64",
+    "vcpu": 2,
+    "mem_total_mib": 3910,
+    "mem_available_mib_before": 2582,
+    "swap_mib": 0,
+    "python": "3.12.16",
+    "sqlite": "3.55.0",
+    "ulimit_v_kib": 1048576
+  },
+  "runs": [
+    {
+      "documents": 10000,
+      "size_mib": 66.8,
+      "build_seconds": 2.23,
+      "queries": {
+        "id": { "median_ms": 0.135, "p95_ms": 0.215 },
+        "pair": { "median_ms": 0.337, "p95_ms": 0.846 },
+        "common": { "median_ms": 0.897, "p95_ms": 1.151 }
+      }
+    },
+    {
+      "documents": 100000,
+      "size_mib": 651.2,
+      "build_seconds": 25.29,
+      "queries": {
+        "id": { "median_ms": 0.091, "p95_ms": 0.15 },
+        "pair": { "median_ms": 1.519, "p95_ms": 1.864 },
+        "common": { "median_ms": 8.284, "p95_ms": 10.786 }
+      }
+    }
+  ]
+}

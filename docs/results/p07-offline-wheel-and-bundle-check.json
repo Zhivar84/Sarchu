@@ -1,0 +1,47 @@
+{
+  "check": "Air-gapped wheel install, bundle lifecycle and Linux check.sh (P07)",
+  "environment": {
+    "os": "Ubuntu 22.04.5 LTS",
+    "arch": "x86_64",
+    "python": "3.12.16",
+    "sqlite": "3.55.0"
+  },
+  "check_sh_at_v6": {
+    "ruff_format_files": 27,
+    "ruff_check": "passed",
+    "mypy_source_files": 13,
+    "pytest_passed": 36,
+    "pytest_failed": 0,
+    "evaluate_dev": "21/21",
+    "evaluate_test": "9/9"
+  },
+  "check_sh_final_at_230d4bc": {
+    "ruff_format_files": 35,
+    "ruff_check": "passed",
+    "mypy_source_files": 18,
+    "pytest_passed": 42,
+    "pytest_failed": 0,
+    "evaluate_dev": "21/21",
+    "evaluate_test": "9/9",
+    "live_smoke_127_0_0_1": {
+      "suggest_count": 2,
+      "query_leaked_in_metrics": false,
+      "statuses": { "2xx": 3 },
+      "latency_ms": { "p50": 3.208, "p95": 4.102, "p99": 4.102 }
+    }
+  },
+  "offline_wheel_install": {
+    "scripts": ["tools/prepare_offline.sh", "tools/install_offline.sh"],
+    "sha256sums_check": "ok",
+    "pip_no_index_require_hashes": "ok",
+    "pip_check": "No broken requirements found.",
+    "demo_search_items": [[1, "fa"], [2, "en"]]
+  },
+  "bundle_and_entities_linux_smoke": {
+    "full_bundle_signed_install": "ok",
+    "delta_on_working_copy": { "upserted": 1, "blocked": 0, "deleted": 1, "target_seq": 4 },
+    "rollback_to_immutable_release": "ok",
+    "mutated_release_rejected_on_rollback": "checksum-mismatch (expected safety guard)",
+    "homonym_disambiguation": "ok (2 distinct entities with identical name)"
+  }
+}

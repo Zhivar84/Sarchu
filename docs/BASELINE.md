@@ -37,6 +37,8 @@ Tested on a separate Linux x86-64 VPS (Ubuntu `22.04.5 LTS`, `2 vCPU`, `~2.5 GiB
 
 ## Real-data pilot, scale, 200-query and HTTP load results (sanitized VPS)
 
+Structured machine-readable result files live in [docs/results/](results/README.md).
+
 Run on the same isolated Linux x86-64 VPS (`Ubuntu 22.04.5`, `2 vCPU`, `~2.5 GiB MemAvailable`, no swap, `13G` free disk, `Python 3.12.16`, `SQLite 3.55.0`). No server identifiers or raw crawled pages are committed.
 
 ### Live crawl & extraction pilot (`P04-5`, `tools/real_crawl_pilot.py`)
