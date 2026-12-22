@@ -55,6 +55,16 @@ def test_html_extraction_persian_boilerplate_and_directives():
     assert page.directives.noarchive is True
     assert page.links == ("https://example.org/riemann",)
 
+    # Root/content tags carrying CSS feature flags (e.g. Wikipedia Vector 2022) must never be skipped.
+    flagged = extract_html(
+        '<html lang="en" class="vector-feature-language-in-header-enabled">'
+        '<body class="with-sticky-menu"><main id="content">'
+        "<p>Real encyclopedia content must survive extraction.</p>"
+        "</main></body></html>",
+        page_url="https://en.wikipedia.org/wiki/Sample",
+    )
+    assert "Real encyclopedia content" in flagged.text
+
     # Stricter directive wins over permissive meta tag.
     strict = parse_robots_directives(["index, follow", "noindex", "nofollow"])
     assert strict.noindex and strict.nofollow

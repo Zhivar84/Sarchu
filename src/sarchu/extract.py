@@ -262,6 +262,9 @@ class _PageParser(HTMLParser):
     def _is_boilerplate(self, tag: str, attrs_map: dict[str, str]) -> bool:
         if tag in _HARD_SKIP_TAGS or tag in _BOILERPLATE_TAGS:
             return True
+        # Never boilerplate-skip document root or primary content containers by CSS flag names.
+        if tag in ("html", "body", "main", "article"):
+            return False
         if attrs_map.get("hidden") is not None or attrs_map.get("aria-hidden") == "true":
             return True
         if attrs_map.get("role", "").casefold() in _BOILERPLATE_ROLES:

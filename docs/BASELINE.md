@@ -35,6 +35,36 @@ Tested on a separate Linux x86-64 VPS (Ubuntu `22.04.5 LTS`, `2 vCPU`, `~2.5 GiB
   - `N=10,000` (`66.8 MiB`, build `2.23 s`): `id` `0.135/0.215 ms`, `pair` `0.337/0.846 ms`, `common` `0.897/1.151 ms` (median/p95).
   - `N=100,000` (`651.2 MiB`, build `25.29 s`): `id` `0.091/0.150 ms`, `pair` `1.519/1.864 ms`, `common` `8.284/10.786 ms` (median/p95).
 
+## Real-data pilot, scale, 200-query and HTTP load results (sanitized VPS)
+
+Run on the same isolated Linux x86-64 VPS (`Ubuntu 22.04.5`, `2 vCPU`, `~2.5 GiB MemAvailable`, no swap, `13G` free disk, `Python 3.12.16`, `SQLite 3.55.0`). No server identifiers or raw crawled pages are committed.
+
+### Live crawl & extraction pilot (`P04-5`, `tools/real_crawl_pilot.py`)
+- Polled live `robots.txt` for `docs.python.org` (`200`, no delay), `en.wikipedia.org` (`200`, no delay), `fa.wikipedia.org` (`200`, no delay), `www.gutenberg.org` (`200`, no delay) and `arxiv.org` (`200`, `Crawl-delay: 15.0s` parsed automatically).
+- Real bug caught & fixed in `src/sarchu/extract.py`: Wikipedia Vector 2022 puts CSS flags like `vector-feature-language-in-header-enabled` on `<html>`, which caused boilerplate regex skipping to drop the whole document. Root/main tags (`html`, `body`, `main`, `article`) are now exempt from class/id regex skipping (regression test added).
+- Re-run across 30 URLs (10 per host, `>=5s`/host spacing, max 1/host, 2 global, SSRF checks, 2 MiB cap, 15s deadline): **29/30 usable** (`docs.python.org` 10/10, `en.wikipedia.org` 10/10, `fa.wikipedia.org` 9/10 — page 12 `سطح ریمانی` returned genuine HTTP `404`; `real_crawl_pilot.py` was tightened to skip non-200 pages before upsert).
+
+### Real dataset scale stations (`P05-3..P05-5`, `tools/real_scale_load.py`)
+Combined full Project Gutenberg catalog (`pg_catalog.csv.gz` `5,606,223` bytes, `78,552` eligible metadata docs), `1,000` OpenAlex CC0 scientific works (with DOI & reconstructed abstracts) and the crawled pilot articles, plus `500` concurrent writes at each station:
+
+| Gutenberg docs | Total before writes | Logical DB (bytes/doc) | Import / Rebuild | `MemAvailable` | Query p50/p95/p99 | Concurrent-write p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 11,030 | 20.0 MB (`1,816 B`) | `5.62 / 0.46 s` | `2,489 MiB` | `0.811 / 1.124 / 1.265 ms` | `1.536 ms` |
+| 25,000 | 26,030 | 40.4 MB (`1,553 B`) | `20.95 / 1.02 s` | `2,483 MiB` | `0.897 / 1.686 / 1.936 ms` | `2.012 ms` |
+| 50,000 | 51,030 | 73.8 MB (`1,447 B`) | `62.21 / 1.88 s` | `2,452 MiB` | `0.880 / 1.262 / 1.373 ms` | `2.192 ms` |
+| 78,552 | 79,582 | 113.4 MB (`1,425 B`) | `139.07 / 2.88 s` | `2,406 MiB` | `0.807 / 1.293 / 1.547 ms` | `2.168 ms` |
+
+### Localhost HTTP load test on 80,082 real docs (`P08-3/P08-4`)
+- Concurrency ramps (40 requests each, `0` errors): `c=1` `p50=6.301 / p95=9.586 ms`, `c=4` `p50=20.026 / p95=35.785 ms`, `c=8` `p50=36.819 / p95=50.662 ms`.
+- 60s steady run at ~5 req/s mixing `/v1/search` and `/v1/suggest` (`421` total requests incl. ramps, `0.0%` errors, `2,367 MiB MemAvailable` after): server `p50=4.895 ms`, **`p95=98.731 ms`**, **`p99=122.305 ms`** (client `p95=104.301 ms`).
+- **Real profiling finding:** `/v1/suggest` scans and tokenizes up to 2,000 titles/aliases per call, pushing mixed `p95` from `~10 ms` to `~99 ms`. Caching or indexing vocabulary prefixes is the top latency optimization target for `P08-4` / `P12-1`.
+
+### 200-query benchmark on 80,082 real docs (`P06-5`, `tools/eval_200.py`)
+Fixed `140` dev / `60` test split across all 6 README categories (`examples/eval_200.tsv`, binary target matching):
+- `dev` (`120` answerable, `20` no-answer): `Hit@10 = 0.8500`, `Recall@20 = 0.8500`, `MRR@10 = 0.8271`, `nDCG@10 = 0.8265`, `no_answer_acc = 1.0000`, `top10_dup_rate = 0.0193`.
+- `test` (`56` answerable, `4` no-answer): `Hit@10 = 0.8393`, `Recall@20 = 0.8393`, `MRR@10 = 0.7562`, `nDCG@10 = 0.7742`, `no_answer_acc = 1.0000`, `top10_dup_rate = 0.0400`.
+- Categories (`passed_at_10`): `ambiguous_absent 20/20`, `name_id 48/50`, `colloquial_spelling 38/40`, `time_sensitive 18/20`, `work_author 35/40`, **`cross_lingual 14/30`** (shows clearly why Wikidata multilingual aliases / `P09` semantic retrieval are the #1 quality gap).
+
 ## Before any public deployment
 
 Run `python3 tools/diagnose.py` on the target to see local OS, Python/SQLite capability, cgroup limits and disk. Keep host reports private. Separately record the provider's transfer quota, network location and latency from intended clients. Review `ops/sarchu-web.service`, `ops/nginx-sarchu.conf` and `ops/RUNBOOK.md` before exposing any service. No automatic purchase or deployment is configured.
