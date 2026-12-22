@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 3
+SCHEMA = 4
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -126,6 +126,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 2
         if write and version == 2:
             migrate_v2(db)
+            version = 3
+        if write and version == 3:
+            migrate_v3(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -166,7 +169,9 @@ def migrate_v1(db: sqlite3.Connection):
     """Atomic upgrade. v1 retained the current version only, so never invent older history."""
     expected = {"documents", "search_rows", "topics", "fts", "tombstones", "state"}
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"crawl_state", "crawl_usage"}.intersection(tables):
+    if not expected.issubset(tables) or {"crawl_state", "crawl_usage", "crawl_queue"}.intersection(
+        tables
+    ):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -205,7 +210,9 @@ def migrate_v2(db: sqlite3.Connection) -> None:
         "revisions",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"crawl_state", "crawl_usage"}.intersection(tables):
+    if not expected.issubset(tables) or {"crawl_state", "crawl_usage", "crawl_queue"}.intersection(
+        tables
+    ):
         raise ValueError("Unrelated database")
     cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
     if not {"origin", "allow_crawl", "daily_byte_limit"}.issubset(cols):
@@ -246,6 +253,50 @@ def migrate_v2(db: sqlite3.Connection) -> None:
                       bytes INTEGER NOT NULL DEFAULT 0 CHECK(bytes >= 0),
                       PRIMARY KEY (origin,day)) WITHOUT ROWID""")
         db.execute("PRAGMA user_version=3")
+
+
+def migrate_v3(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding a persistent crawl queue without touching search state."""
+    expected = {
+        "documents",
+        "search_rows",
+        "topics",
+        "fts",
+        "tombstones",
+        "state",
+        "sources",
+        "revisions",
+        "crawl_state",
+        "crawl_usage",
+    }
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables) or "crawl_queue" in tables:
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE crawl_queue(
+                      url TEXT PRIMARY KEY,
+                      origin TEXT NOT NULL REFERENCES sources(origin) ON DELETE CASCADE,
+                      kind TEXT NOT NULL DEFAULT 'page'
+                        CHECK(kind IN ('page','feed','sitemap')),
+                      depth INTEGER NOT NULL DEFAULT 0 CHECK(depth >= 0),
+                      priority INTEGER NOT NULL DEFAULT 0,
+                      status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending','leased','done','failed','skipped')),
+                      attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+                      max_attempts INTEGER NOT NULL DEFAULT 3
+                        CHECK(max_attempts BETWEEN 1 AND 5),
+                      next_attempt_at REAL NOT NULL DEFAULT 0.0,
+                      discovered_from TEXT,
+                      discovered_at REAL NOT NULL,
+                      updated_at REAL NOT NULL,
+                      last_error TEXT NOT NULL DEFAULT '')""")
+        db.execute(
+            """CREATE INDEX crawl_queue_ready
+               ON crawl_queue(status, next_attempt_at, priority DESC, discovered_at)"""
+        )
+        db.execute("CREATE INDEX crawl_queue_origin ON crawl_queue(origin, status)")
+        db.execute("PRAGMA user_version=4")
 
 
 def upsert(db: sqlite3.Connection, d: Document) -> str:
@@ -365,4 +416,8 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
             raise ValueError("Missing or stale revision")
         if not db.execute("SELECT 1 FROM crawl_state WHERE singleton=1").fetchone():
             raise ValueError("Missing crawl state")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='crawl_queue'"
+        ).fetchone():
+            raise ValueError("Missing crawl queue")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")

@@ -93,6 +93,7 @@ def test_migration_and_history(tmp_path):
         ingest(db, data(DOC))
         # Simulate the original layout without revision metadata.
         with db:
+            db.execute("DROP TABLE crawl_queue")
             db.execute("DROP TABLE crawl_usage")
             db.execute("DROP TABLE crawl_state")
             db.execute("DROP TABLE revisions")
@@ -125,6 +126,7 @@ def test_migration_v2_to_v3(tmp_path):
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         db.execute("PRAGMA foreign_keys=OFF")
         with db:
+            db.execute("DROP TABLE crawl_queue")
             db.execute("DROP TABLE crawl_usage")
             db.execute("DROP TABLE crawl_state")
             db.execute(
@@ -150,3 +152,28 @@ def test_migration_v2_to_v3(tmp_path):
         assert tuple(row) == ("https://example.org", 0, 1024, "undecided", 0, 0, None, 0)
         assert db.execute("SELECT paused FROM crawl_state WHERE singleton=1").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM revisions").fetchone()[0] == 1
+
+
+def test_migration_v3_to_v4(tmp_path):
+    path = tmp_path / "v3.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        with db:
+            db.execute("DROP TABLE crawl_queue")
+            db.execute(
+                "INSERT INTO crawl_usage(origin, day, requests, bytes) "
+                "VALUES('https://example.org', '2026-01-01', 2, 500)"
+            )
+            db.execute("PRAGMA user_version=3")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        assert tuple(
+            db.execute(
+                "SELECT requests, bytes FROM crawl_usage WHERE origin='https://example.org'"
+            ).fetchone()
+        ) == (2, 500)
+        assert db.execute("SELECT count(*) FROM crawl_queue").fetchone()[0] == 0
