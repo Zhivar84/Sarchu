@@ -8,7 +8,8 @@ from typing import Annotated
 from fastapi import FastAPI, HTTPException, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from .search import Search, StaleCursor, document, related, retrieve
 from .store import database, stats
@@ -46,6 +47,42 @@ def create_app(path: Path) -> FastAPI:
                 return operation(db)
         except (sqlite3.Error, OSError, ValueError) as exc:
             raise HTTPException(503, "index-unavailable") from exc
+
+    web = Path(__file__).with_name("web")
+    app.mount("/assets", StaticFiles(directory=web), name="assets")
+
+    @app.get("/")
+    def home():
+        return FileResponse(web / "index.html")
+
+    @app.get("/v1/explore")
+    def explore():
+        def browse(db):
+            return {
+                "count": db.execute("SELECT COUNT(*) FROM documents").fetchone()[0],
+                "topics": [
+                    dict(row)
+                    for row in db.execute("""
+                    SELECT topic, count(*) AS total FROM topics
+                    GROUP BY topic ORDER BY total DESC, topic LIMIT 6
+                """)
+                ],
+                "examples": [
+                    row[0]
+                    for row in db.execute("""
+                    SELECT title FROM documents WHERE lang='fa'
+                    AND length(title)<=26 ORDER BY id LIMIT 3
+                """)
+                ],
+                "kinds": [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT DISTINCT kind FROM documents ORDER BY kind LIMIT 32"
+                    )
+                ],
+            }
+
+        return read(browse)
 
     @app.get("/health/live")
     def live():

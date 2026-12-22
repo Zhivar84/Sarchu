@@ -114,3 +114,18 @@ def test_missing_index(tmp_path):
         assert client.get("/health/ready").status_code == 503
         assert client.post("/v1/search", json={"query": "q"}).status_code == 503
         assert not (tmp_path / "missing.db").exists()
+
+
+def test_local_ui_and_topics(local):
+    client, _ = local
+    page = client.get("/")
+    assert 'dir="rtl"' in page.text
+    assert "default-src 'self'" in page.headers["content-security-policy"]
+    assert client.get("/assets/Vazirmatn.ttf").status_code == 200
+    assert client.get("/assets/app.js").status_code == 200
+    assert client.get("/assets/../store.py").status_code == 404
+    assert client.get("/health/ready").json()["documents"] == 21
+    info = client.get("/v1/explore").json()
+    assert info["kinds"] == ["article"] and info["count"] == 21
+    assert info["examples"][0] == "مریم میرزاخانی"
+    assert info["topics"]
