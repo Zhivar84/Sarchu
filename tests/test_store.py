@@ -87,6 +87,14 @@ def test_sample(tmp_path):
         db.execute("DELETE FROM documents")
 
 
+def _drop_later_tables(db, *, include_queue: bool = True):
+    names = ["edges", "entity_aliases", "entities", "outbox", "crawl_validators"]
+    if include_queue:
+        names.append("crawl_queue")
+    for name in names:
+        db.execute(f"DROP TABLE {name}")
+
+
 def _reset_tombstones(db):
     db.execute("DROP TABLE tombstones")
     db.execute("CREATE TABLE tombstones(url TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)")
@@ -121,9 +129,7 @@ def test_migration_and_history(tmp_path):
         ingest(db, data(DOC))
         # Simulate the original layout without revision metadata.
         with db:
-            db.execute("DROP TABLE outbox")
-            db.execute("DROP TABLE crawl_validators")
-            db.execute("DROP TABLE crawl_queue")
+            _drop_later_tables(db)
             db.execute("DROP TABLE crawl_usage")
             db.execute("DROP TABLE crawl_state")
             db.execute("DROP TABLE revisions")
@@ -157,9 +163,7 @@ def test_migration_v2_to_v3(tmp_path):
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         db.execute("PRAGMA foreign_keys=OFF")
         with db:
-            db.execute("DROP TABLE outbox")
-            db.execute("DROP TABLE crawl_validators")
-            db.execute("DROP TABLE crawl_queue")
+            _drop_later_tables(db)
             db.execute("DROP TABLE crawl_usage")
             db.execute("DROP TABLE crawl_state")
             _reset_tombstones(db)
@@ -195,9 +199,7 @@ def test_migration_v3_to_v4(tmp_path):
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         db.execute("PRAGMA foreign_keys=OFF")
         with db:
-            db.execute("DROP TABLE outbox")
-            db.execute("DROP TABLE crawl_validators")
-            db.execute("DROP TABLE crawl_queue")
+            _drop_later_tables(db)
             _reset_sources_v4(db)
             _reset_tombstones(db)
             db.execute(
@@ -226,8 +228,7 @@ def test_migration_v4_to_v5_and_prune(tmp_path):
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         db.execute("PRAGMA foreign_keys=OFF")
         with db:
-            db.execute("DROP TABLE outbox")
-            db.execute("DROP TABLE crawl_validators")
+            _drop_later_tables(db, include_queue=False)
             _reset_sources_v4(db)
             _reset_tombstones(db)
             db.execute("PRAGMA user_version=4")
@@ -246,3 +247,20 @@ def test_migration_v4_to_v5_and_prune(tmp_path):
         kept = [r[0] for r in db.execute("SELECT version FROM revisions ORDER BY version")]
         assert kept == [3, 4]
         verify(db)
+
+
+def test_migration_v5_to_v6(tmp_path):
+    path = tmp_path / "v5.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        with db:
+            for name in ("edges", "entity_aliases", "entities"):
+                db.execute(f"DROP TABLE {name}")
+            db.execute("PRAGMA user_version=5")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        assert db.execute("SELECT count(*) FROM entities").fetchone()[0] == 0

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 5
+SCHEMA = 6
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -132,6 +132,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 4
         if write and version == 4:
             migrate_v4(db)
+            version = 5
+        if write and version == 5:
+            migrate_v5(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -178,6 +181,9 @@ def migrate_v1(db: sqlite3.Connection):
         "crawl_queue",
         "crawl_validators",
         "outbox",
+        "entities",
+        "entity_aliases",
+        "edges",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -223,6 +229,9 @@ def migrate_v2(db: sqlite3.Connection) -> None:
         "crawl_queue",
         "crawl_validators",
         "outbox",
+        "entities",
+        "entity_aliases",
+        "edges",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
@@ -281,9 +290,14 @@ def migrate_v3(db: sqlite3.Connection) -> None:
         "crawl_usage",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"crawl_queue", "crawl_validators", "outbox"}.intersection(
-        tables
-    ):
+    if not expected.issubset(tables) or {
+        "crawl_queue",
+        "crawl_validators",
+        "outbox",
+        "entities",
+        "entity_aliases",
+        "edges",
+    }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -328,7 +342,13 @@ def migrate_v4(db: sqlite3.Connection) -> None:
         "crawl_queue",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"crawl_validators", "outbox"}.intersection(tables):
+    if not expected.issubset(tables) or {
+        "crawl_validators",
+        "outbox",
+        "entities",
+        "entity_aliases",
+        "edges",
+    }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -362,6 +382,60 @@ def migrate_v4(db: sqlite3.Connection) -> None:
                       last_error TEXT NOT NULL DEFAULT '')""")
         db.execute("CREATE INDEX outbox_ready ON outbox(status, available_at, seq)")
         db.execute("PRAGMA user_version=5")
+
+
+def migrate_v5(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding entities, multilingual aliases and evidence-backed edges."""
+    expected = {
+        "documents",
+        "search_rows",
+        "topics",
+        "fts",
+        "tombstones",
+        "state",
+        "sources",
+        "revisions",
+        "crawl_state",
+        "crawl_usage",
+        "crawl_queue",
+        "crawl_validators",
+        "outbox",
+    }
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables) or {"entities", "entity_aliases", "edges"}.intersection(
+        tables
+    ):
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE entities(
+                      id TEXT PRIMARY KEY,
+                      kind TEXT NOT NULL CHECK(kind IN ('person','work','topic','org')),
+                      canonical_name TEXT NOT NULL,
+                      lang TEXT NOT NULL,
+                      description TEXT NOT NULL DEFAULT '',
+                      external_id TEXT UNIQUE)""")
+        db.execute("""CREATE TABLE entity_aliases(
+                      entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                      alias TEXT NOT NULL,
+                      norm_alias TEXT NOT NULL,
+                      lang TEXT NOT NULL,
+                      PRIMARY KEY (entity_id, norm_alias, lang)) WITHOUT ROWID""")
+        db.execute("CREATE INDEX by_entity_alias ON entity_aliases(norm_alias, entity_id)")
+        db.execute("""CREATE TABLE edges(
+                      src TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                      relation TEXT NOT NULL
+                        CHECK(relation IN ('authored_by','about','cites','similar_to')),
+                      dst TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+                      evidence_doc INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                      evidence_version INTEGER NOT NULL,
+                      evidence_span TEXT NOT NULL,
+                      confidence REAL NOT NULL DEFAULT 1.0 CHECK(confidence > 0 AND confidence <= 1.0),
+                      PRIMARY KEY (src, relation, dst, evidence_doc, evidence_version))""")
+        db.execute("CREATE INDEX edges_src ON edges(src, relation)")
+        db.execute("CREATE INDEX edges_dst ON edges(dst, relation)")
+        db.execute("CREATE INDEX edges_doc ON edges(evidence_doc)")
+        db.execute("PRAGMA user_version=6")
 
 
 def upsert(db: sqlite3.Connection, d: Document) -> str:
@@ -546,4 +620,8 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='outbox'"
         ).fetchone():
             raise ValueError("Missing outbox")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='entities'"
+        ).fetchone():
+            raise ValueError("Missing entities")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")
