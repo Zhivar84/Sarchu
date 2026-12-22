@@ -1,5 +1,6 @@
 import json
 import socket
+import threading
 from pathlib import Path
 
 import pytest
@@ -26,12 +27,34 @@ def query(client, q, **extra):
 
 def test_offline_restart(local, monkeypatch):
     client, path = local
+    real_connect = socket.socket.connect
+    real_pair = socket.socketpair
+    local_state = threading.local()
 
-    def no_network(*args):
+    def allow_self_pipe(*args, **kwargs):
+        local_state.in_pair = True
+        try:
+            return real_pair(*args, **kwargs)
+        finally:
+            local_state.in_pair = False
+
+    def no_network(sock, address, *args, **kwargs):
+        # Windows asyncio builds its internal event-loop self-pipe over loopback TCP.
+        if (
+            getattr(local_state, "in_pair", False)
+            and isinstance(address, tuple)
+            and address
+            and address[0] in ("127.0.0.1", "::1")
+        ):
+            return real_connect(sock, address, *args, **kwargs)
         raise AssertionError("unexpected external socket or DNS")
 
+    def no_dns(*args, **kwargs):
+        raise AssertionError("unexpected external socket or DNS")
+
+    monkeypatch.setattr(socket, "socketpair", allow_self_pipe)
     monkeypatch.setattr(socket.socket, "connect", no_network)
-    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
     q = "مقاله در مورد مريم ميرزاخاني"
     result = query(client, q)
     assert [r["lang"] for r in result["items"]] == ["fa", "en"]

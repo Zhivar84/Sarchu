@@ -93,6 +93,8 @@ def test_migration_and_history(tmp_path):
         ingest(db, data(DOC))
         # Simulate the original layout without revision metadata.
         with db:
+            db.execute("DROP TABLE crawl_usage")
+            db.execute("DROP TABLE crawl_state")
             db.execute("DROP TABLE revisions")
             db.execute("DROP TABLE sources")
             db.execute("PRAGMA user_version=1")
@@ -100,11 +102,13 @@ def test_migration_and_history(tmp_path):
         pass
     with database(path, write=True) as db:
         verify(db)
-        assert tuple(db.execute("SELECT * FROM sources").fetchone()) == (
-            "https://example.org",
-            0,
-            0,
-        )
+        assert tuple(
+            db.execute(
+                """SELECT origin, allow_crawl, daily_byte_limit, license_decision,
+                   daily_request_limit, min_interval_seconds, paused, in_flight FROM sources"""
+            ).fetchone()
+        ) == ("https://example.org", 0, 0, "undecided", 0, 5.0, 0, 0)
+        assert db.execute("SELECT paused FROM crawl_state WHERE singleton=1").fetchone()[0] == 1
         ingest(db, data(dict(DOC, text="نسخه دوم")))
         assert [x[0] for x in db.execute("SELECT version FROM revisions ORDER BY version")] == [
             1,
@@ -112,3 +116,37 @@ def test_migration_and_history(tmp_path):
         ]
         delete(db, DOC["url"])
         assert db.execute("SELECT count(*) FROM revisions").fetchone()[0] == 0
+
+
+def test_migration_v2_to_v3(tmp_path):
+    path = tmp_path / "v2.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        db.execute("PRAGMA foreign_keys=OFF")
+        with db:
+            db.execute("DROP TABLE crawl_usage")
+            db.execute("DROP TABLE crawl_state")
+            db.execute(
+                """CREATE TABLE sources_v2(
+                   origin TEXT PRIMARY KEY,
+                   allow_crawl INTEGER NOT NULL DEFAULT 0,
+                   daily_byte_limit INTEGER NOT NULL DEFAULT 0)"""
+            )
+            db.execute("INSERT INTO sources_v2 VALUES('https://example.org', 0, 1024)")
+            db.execute("DROP TABLE sources")
+            db.execute("ALTER TABLE sources_v2 RENAME TO sources")
+            db.execute("PRAGMA user_version=2")
+        db.execute("PRAGMA foreign_keys=ON")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        row = db.execute(
+            """SELECT origin, allow_crawl, daily_byte_limit, license_decision,
+               daily_request_limit, paused, robots_status, in_flight FROM sources"""
+        ).fetchone()
+        assert tuple(row) == ("https://example.org", 0, 1024, "undecided", 0, 0, None, 0)
+        assert db.execute("SELECT paused FROM crawl_state WHERE singleton=1").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM revisions").fetchone()[0] == 1

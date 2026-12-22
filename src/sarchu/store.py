@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 2
+SCHEMA = 3
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -38,6 +38,11 @@ def canonical(url: str) -> str:
         if v and not v.lower().startswith(("utm_", "fbclid=", "gclid="))
     ]
     return urlunsplit((u.scheme, host, u.path or "/", "&".join(params), ""))
+
+
+def origin_of(url: str) -> str:
+    parsed = urlsplit(canonical(url))
+    return f"{parsed.scheme}://{parsed.netloc}"
 
 
 class Document(BaseModel):
@@ -118,6 +123,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 1
         if write and version == 1:
             migrate_v1(db)
+            version = 2
+        if write and version == 2:
+            migrate_v2(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -145,8 +153,7 @@ def project(db, docid, title, aliases, topics, text):
 
 
 def record_version(db, docid, url):
-    parsed = urlsplit(url)
-    origin = f"{parsed.scheme}://{parsed.netloc}"
+    origin = origin_of(url)
     db.execute("INSERT OR IGNORE INTO sources(origin) VALUES(?)", (origin,))
     db.execute(
         """INSERT INTO revisions(doc,version,source,digest,license,fetched_at)
@@ -159,7 +166,7 @@ def migrate_v1(db: sqlite3.Connection):
     """Atomic upgrade. v1 retained the current version only, so never invent older history."""
     expected = {"documents", "search_rows", "topics", "fts", "tombstones", "state"}
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables):
+    if not expected.issubset(tables) or {"crawl_state", "crawl_usage"}.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -183,6 +190,62 @@ def migrate_v1(db: sqlite3.Connection):
                 r["body"],
             )
         db.execute("PRAGMA user_version=2")
+
+
+def migrate_v2(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding crawl policy, budget accounting and global pause defaults."""
+    expected = {
+        "documents",
+        "search_rows",
+        "topics",
+        "fts",
+        "tombstones",
+        "state",
+        "sources",
+        "revisions",
+    }
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables) or {"crawl_state", "crawl_usage"}.intersection(tables):
+        raise ValueError("Unrelated database")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
+    if not {"origin", "allow_crawl", "daily_byte_limit"}.issubset(cols):
+        raise ValueError("Incompatible sources table")
+    additions = (
+        "license_decision TEXT NOT NULL DEFAULT 'undecided' "
+        "CHECK(license_decision IN ('undecided','approved','denied'))",
+        "daily_request_limit INTEGER NOT NULL DEFAULT 0 CHECK(daily_request_limit >= 0)",
+        "min_interval_seconds REAL NOT NULL DEFAULT 5.0 CHECK(min_interval_seconds >= 0)",
+        "paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0,1))",
+        "robots_body TEXT",
+        "robots_fetched_at REAL",
+        "robots_ttl_seconds INTEGER NOT NULL DEFAULT 86400 CHECK(robots_ttl_seconds >= 0)",
+        "robots_status INTEGER",
+        "next_allowed_at REAL NOT NULL DEFAULT 0.0",
+        "in_flight INTEGER NOT NULL DEFAULT 0 CHECK(in_flight IN (0,1))",
+        "policy_note TEXT NOT NULL DEFAULT ''",
+    )
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for definition in additions:
+            db.execute(f"ALTER TABLE sources ADD COLUMN {definition}")
+        db.execute("""CREATE TABLE crawl_state(
+                      singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                      paused INTEGER NOT NULL DEFAULT 1 CHECK(paused IN (0,1)),
+                      pause_reason TEXT NOT NULL DEFAULT 'initial-safe-default',
+                      user_agent TEXT NOT NULL DEFAULT 'SarchuBot/0.2 (+contact-not-configured)',
+                      max_global_in_flight INTEGER NOT NULL DEFAULT 2
+                        CHECK(max_global_in_flight BETWEEN 1 AND 8),
+                      min_host_interval_seconds REAL NOT NULL DEFAULT 5.0
+                        CHECK(min_host_interval_seconds >= 1.0),
+                      updated_at REAL NOT NULL DEFAULT 0.0)""")
+        db.execute("INSERT INTO crawl_state(singleton) VALUES(1)")
+        db.execute("""CREATE TABLE crawl_usage(
+                      origin TEXT NOT NULL REFERENCES sources(origin) ON DELETE CASCADE,
+                      day TEXT NOT NULL,
+                      requests INTEGER NOT NULL DEFAULT 0 CHECK(requests >= 0),
+                      bytes INTEGER NOT NULL DEFAULT 0 CHECK(bytes >= 0),
+                      PRIMARY KEY (origin,day)) WITHOUT ROWID""")
+        db.execute("PRAGMA user_version=3")
 
 
 def upsert(db: sqlite3.Connection, d: Document) -> str:
@@ -300,4 +363,6 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
                 ON r.doc=d.id AND r.version=d.revision AND r.digest=d.digest
                 WHERE r.doc IS NULL LIMIT 1""").fetchone():
             raise ValueError("Missing or stale revision")
+        if not db.execute("SELECT 1 FROM crawl_state WHERE singleton=1").fetchone():
+            raise ValueError("Missing crawl state")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")
