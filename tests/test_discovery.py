@@ -5,8 +5,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from sarchu.api import create_app
-from sarchu.discovery import discover_related, spell_suggest, suggest_terms
-from sarchu.store import database, ingest
+from sarchu.discovery import SuggestCache, discover_related, spell_suggest, suggest_terms
+from sarchu.store import database, delete, ingest
 
 
 def _doc(url: str, title: str, text: str, topics: list[str], lang: str = "en") -> io.BytesIO:
@@ -62,6 +62,21 @@ def test_suggest_spell_and_api_endpoint(tmp_path):
         assert res.status_code == 200
         assert res.json()["items"]
         assert client.post("/v1/suggest", json={"prefix": "a"}).status_code == 422
+
+    # Deleting a document must invalidate SuggestCache immediately via state.generation.
+    cache = SuggestCache()
+    with database(path, write=True) as db:
+        ingest(
+            db,
+            _doc("https://example.org/z", "ZephyrUniqueTitle", "unique body", ["zephyrunique"]),
+        )
+        assert any(
+            "ZephyrUniqueTitle" in x["term"] for x in suggest_terms(db, "zephyr", cache=cache)
+        )
+        delete(db, "https://example.org/z")
+        assert not any(
+            "ZephyrUniqueTitle" in x["term"] for x in suggest_terms(db, "zephyr", cache=cache)
+        )
 
 
 def test_discover_related_prefers_rare_topics_dedups_and_diversifies(tmp_path):

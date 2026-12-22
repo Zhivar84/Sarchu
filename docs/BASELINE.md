@@ -67,6 +67,17 @@ Fixed `140` dev / `60` test split across all 6 README categories (`examples/eval
 - `test` (`56` answerable, `4` no-answer): `Hit@10 = 0.8393`, `Recall@20 = 0.8393`, `MRR@10 = 0.7562`, `nDCG@10 = 0.7742`, `no_answer_acc = 1.0000`, `top10_dup_rate = 0.0400`.
 - Categories (`passed_at_10`): `ambiguous_absent 20/20`, `name_id 48/50`, `colloquial_spelling 38/40`, `time_sensitive 18/20`, `work_author 35/40`, **`cross_lingual 14/30`** (shows clearly why Wikidata multilingual aliases / `P09` semantic retrieval are the #1 quality gap).
 
+### Optimization pass (`P08-4` / `P12-1` & `P06-1`) — same 80,082-doc VPS DB
+1. **`/v1/suggest` (`SuggestCache` keyed by `state.generation` + FTS5 prefix + length-bucketed Damerau-1 lookup):**
+   - 60s steady 5 req/s client `p95`: `104.301 ms` -> **`10.085 ms`** (**10.3x faster**), `p99`: `124.360 ms` -> **`13.610 ms`**.
+   - All 421 HTTP requests (incl. `c1/c4/c8` ramps) server `p95`: `98.731 ms` -> **`26.037 ms`**, `p99`: `122.305 ms` -> **`36.213 ms`**, `0.0%` errors, `2,455 MiB MemAvailable`.
+   - Cache invalidation on deletion verified in `tests/test_discovery.py`.
+2. **Cross-lingual aliases (`tools/attach_langlinks.py`, 2 batched MediaWiki `langlinks` calls: `en_updated=10`, `fa_updated=9`, `entities=10`):**
+   - `cross_lingual` (`passed_at_10`): `14/30` -> **`25/30` (+36.7 pp)**.
+   - `dev`: `Hit@10` `0.8500 -> 0.9333`, `MRR@10` `0.8271 -> 0.9104`, `nDCG@10` `0.8265 -> 0.9098`.
+   - `test`: `Hit@10` `0.8393 -> 0.8571`, `MRR@10` `0.7562 -> 0.7740`, `nDCG@10` `0.7742 -> 0.7906`.
+   - `no_answer_acc` remained `1.0000` and `top10_dup_rate` stayed `0.0193` / `0.0400`.
+
 ## Before any public deployment
 
 Run `python3 tools/diagnose.py` on the target to see local OS, Python/SQLite capability, cgroup limits and disk. Keep host reports private. Separately record the provider's transfer quota, network location and latency from intended clients. Review `ops/sarchu-web.service`, `ops/nginx-sarchu.conf` and `ops/RUNBOOK.md` before exposing any service. No automatic purchase or deployment is configured.

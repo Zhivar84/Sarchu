@@ -8,7 +8,9 @@ invents unverified authorship claims.
 import math
 import re
 import sqlite3
-from collections import Counter
+import threading
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from typing import Any
 
 from .extract import content_digest
@@ -17,6 +19,65 @@ from .text import normalize
 
 _TOKEN_RE = re.compile(r"[^\W_]+")
 _SUGGEST_MAX = 10
+
+
+@dataclass(frozen=True)
+class _CachedVocab:
+    generation: int
+    vocab: Counter[str]
+    vocab_by_len: dict[int, tuple[tuple[str, int], ...]]
+    top_topics: tuple[tuple[str, int, str], ...]
+
+
+class SuggestCache:
+    """Thread-safe generation-keyed cache invalidated automatically on any index write."""
+
+    def __init__(self, *, max_docs: int = 2000) -> None:
+        self._max_docs = max_docs
+        self._lock = threading.Lock()
+        self._entry: _CachedVocab | None = None
+
+    def get(self, db: sqlite3.Connection, *, max_docs: int | None = None) -> _CachedVocab:
+        limit = max_docs if max_docs is not None else self._max_docs
+        gen = int(db.execute("SELECT generation FROM state").fetchone()[0])
+        with self._lock:
+            if self._entry is not None and self._entry.generation == gen:
+                return self._entry
+        built = _build_vocab(db, generation=gen, max_docs=limit)
+        with self._lock:
+            if self._entry is None or self._entry.generation < gen:
+                self._entry = built
+            return self._entry
+
+
+def _build_vocab(db: sqlite3.Connection, *, generation: int, max_docs: int) -> _CachedVocab:
+    counts: Counter[str] = Counter()
+    rows = db.execute(
+        "SELECT title, aliases, headings FROM search_rows ORDER BY id DESC LIMIT ?",
+        (max_docs,),
+    ).fetchall()
+    for row in rows:
+        tokens = set(_TOKEN_RE.findall(f"{row['title']} {row['aliases']} {row['headings']}"))
+        counts.update(t for t in tokens if len(t) >= 2)
+    buckets: dict[int, list[tuple[str, int]]] = defaultdict(list)
+    for token, freq in counts.items():
+        buckets[len(token)].append((token, freq))
+    vocab_by_len = {
+        length: tuple(sorted(items, key=lambda kv: (-kv[1], kv[0])))
+        for length, items in buckets.items()
+    }
+    topic_rows = db.execute(
+        "SELECT topic, count(*) AS total FROM topics GROUP BY topic ORDER BY total DESC LIMIT 200"
+    ).fetchall()
+    top_topics = tuple(
+        (str(r["topic"]), int(r["total"]), normalize(str(r["topic"]))) for r in topic_rows
+    )
+    return _CachedVocab(
+        generation=generation,
+        vocab=counts,
+        vocab_by_len=vocab_by_len,
+        top_topics=top_topics,
+    )
 
 
 def _damerau_within_one(a: str, b: str) -> bool:
@@ -49,47 +110,59 @@ def _damerau_within_one(a: str, b: str) -> bool:
     return True
 
 
-def _local_vocabulary(db: sqlite3.Connection, *, max_docs: int = 2000) -> Counter[str]:
-    """Build bounded document-frequency vocabulary from titles, aliases and topics."""
-    counts: Counter[str] = Counter()
-    rows = db.execute(
-        "SELECT title, aliases, headings FROM search_rows ORDER BY id LIMIT ?",
-        (max_docs,),
-    ).fetchall()
-    for row in rows:
-        tokens = set(_TOKEN_RE.findall(f"{row['title']} {row['aliases']} {row['headings']}"))
-        counts.update(t for t in tokens if len(t) >= 2)
-    return counts
+def _local_vocabulary(
+    db: sqlite3.Connection, *, max_docs: int = 2000, cache: SuggestCache | None = None
+) -> _CachedVocab:
+    if cache is not None:
+        return cache.get(db, max_docs=max_docs)
+    gen = int(db.execute("SELECT generation FROM state").fetchone()[0])
+    return _build_vocab(db, generation=gen, max_docs=max_docs)
+
+
+def _fts_prefix_titles(db: sqlite3.Connection, norm_prefix: str, *, limit: int) -> list[str]:
+    """Use the FTS5 index for O(log N) prefix matching across the entire corpus."""
+    tokens = [t for t in norm_prefix.split() if _TOKEN_RE.fullmatch(t)]
+    if not tokens:
+        return []
+    # Restrict prefix match to title and alias columns using safe quoted atoms.
+    parts = [f'"{t}"*' if i == len(tokens) - 1 else f'"{t}"' for i, t in enumerate(tokens)]
+    expr = "{title aliases} : (" + " AND ".join(parts) + ")"
+    try:
+        rows = db.execute(
+            """SELECT d.title FROM fts JOIN documents d ON d.id=fts.rowid
+               WHERE fts MATCH ? ORDER BY bm25(fts,8.0,5.0,3.0,1.0), d.id LIMIT ?""",
+            (expr, limit),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [str(r[0]) for r in rows]
 
 
 def suggest_terms(
-    db: sqlite3.Connection, prefix: str, *, limit: int = 8, max_docs: int = 2000
+    db: sqlite3.Connection,
+    prefix: str,
+    *,
+    limit: int = 8,
+    max_docs: int = 2000,
+    cache: SuggestCache | None = None,
 ) -> list[dict[str, Any]]:
-    """Return bounded prefix completions from local titles, topics and aliases."""
+    """Return bounded prefix completions across topics, FTS5 titles/aliases and cached vocab."""
     if limit < 1 or limit > _SUGGEST_MAX:
         raise ValueError("invalid-limit")
     norm_prefix = normalize(prefix)
     if len(norm_prefix) < 2 or len(norm_prefix) > 64:
         return []
+    cached = _local_vocabulary(db, max_docs=max_docs, cache=cache)
     candidates: Counter[str] = Counter()
-    rows = db.execute(
-        "SELECT topic, count(*) AS total FROM topics GROUP BY topic ORDER BY total DESC LIMIT 200"
-    ).fetchall()
-    for row in rows:
-        if normalize(row["topic"]).startswith(norm_prefix):
-            candidates[row["topic"]] += int(row["total"]) * 3
+    for topic, total, norm_topic in cached.top_topics:
+        if norm_topic.startswith(norm_prefix):
+            candidates[topic] += total * 3
 
-    doc_rows = db.execute(
-        "SELECT title FROM documents ORDER BY id LIMIT ?",
-        (max_docs,),
-    ).fetchall()
-    for row in doc_rows:
-        if normalize(row["title"]).startswith(norm_prefix):
-            candidates[row["title"]] += 2
+    for title in _fts_prefix_titles(db, norm_prefix, limit=max(limit * 2, 16)):
+        candidates[title] += 2
 
     if len(candidates) < limit and " " not in norm_prefix:
-        vocab = _local_vocabulary(db, max_docs=max_docs)
-        for token, freq in vocab.most_common():
+        for token, freq in cached.vocab.most_common():
             if token.startswith(norm_prefix) and token not in candidates:
                 candidates[token] += freq
             if len(candidates) >= limit * 3:
@@ -105,6 +178,7 @@ def spell_suggest(
     *,
     min_doc_freq: int = 2,
     max_docs: int = 2000,
+    cache: SuggestCache | None = None,
 ) -> dict[str, Any]:
     """Suggest conservative edit-distance-1 alternatives while preserving original query."""
     original = query.strip()
@@ -119,7 +193,8 @@ def spell_suggest(
     if not tokens or len(tokens) > 8:
         return {"original": original, "suggestion": None, "replacements": []}
 
-    vocab = _local_vocabulary(db, max_docs=max_docs)
+    cached = _local_vocabulary(db, max_docs=max_docs, cache=cache)
+    vocab = cached.vocab
     replacements: list[dict[str, str]] = []
     suggested_tokens: list[str] = []
     changed = False
@@ -128,12 +203,15 @@ def spell_suggest(
             suggested_tokens.append(token)
             continue
         best: tuple[int, str] | None = None
-        for cand, freq in vocab.items():
-            if freq < min_doc_freq or abs(len(cand) - len(token)) > 1:
-                continue
-            if _damerau_within_one(token, cand):
-                if best is None or (freq, cand) > (best[0], best[1]):
-                    best = (freq, cand)
+        # Only inspect candidate lengths within +-1 (exact for Damerau distance 1).
+        for cand_len in (len(token) - 1, len(token), len(token) + 1):
+            for cand, freq in cached.vocab_by_len.get(cand_len, ()):
+                if freq < min_doc_freq:
+                    break
+                if _damerau_within_one(token, cand):
+                    if best is None or (freq, cand) > (best[0], best[1]):
+                        best = (freq, cand)
+                    break
         if best is not None:
             replacements.append({"from": token, "to": best[1]})
             suggested_tokens.append(best[1])

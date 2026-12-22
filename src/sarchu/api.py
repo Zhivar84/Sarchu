@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from .discovery import spell_suggest, suggest_terms
+from .discovery import SuggestCache, spell_suggest, suggest_terms
 from .metrics import MetricsCollector
 from .search import Search, StaleCursor, document, related, retrieve
 from .store import database, stats
@@ -27,6 +27,7 @@ class SuggestRequest(BaseModel):
 def create_app(path: Path) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     metrics = MetricsCollector()
+    suggest_cache = SuggestCache()
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -139,8 +140,10 @@ def create_app(path: Path) -> FastAPI:
     def suggest(request: SuggestRequest):
         def run(db):
             return {
-                "items": suggest_terms(db, request.prefix, limit=request.limit),
-                "spelling": spell_suggest(db, request.prefix),
+                "items": suggest_terms(
+                    db, request.prefix, limit=request.limit, cache=suggest_cache
+                ),
+                "spelling": spell_suggest(db, request.prefix, cache=suggest_cache),
             }
 
         return read(run)
