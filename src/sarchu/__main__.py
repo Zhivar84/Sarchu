@@ -5,6 +5,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from .search import Search, retrieve
 from .store import database, delete, ingest, stats, verify
 
 
@@ -18,11 +19,32 @@ def main():
     commands.add_parser("delete").add_argument("url")
     for action in ("stats", "verify", "rebuild"):
         commands.add_parser(action)
+    search = commands.add_parser("search")
+    search.add_argument("query")
+    search.add_argument("--lang", action="append", default=[])
+    commands.add_parser("serve").add_argument("--port", type=int, default=8790)
     args = parser.parse_args()
     try:
         if args.action != "import" and not args.db.is_file():
             raise ValueError("Import a JSONL file first.")
-        with database(args.db, write=args.action != "stats") as db:
+        if args.action == "serve":
+            import uvicorn
+
+            from .api import create_app
+
+            uvicorn.run(
+                create_app(args.db.resolve()),
+                host="127.0.0.1",
+                port=args.port,
+                access_log=False,
+                limit_concurrency=16,
+            )
+            return 0
+        with database(args.db, write=args.action not in ("search", "stats")) as db:
+            if args.action == "search":
+                result = retrieve(db, Search(query=args.query, languages=args.lang))
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                return 0
             if args.action == "import":
                 with args.file.open("rb") as src:
                     result = ingest(db, src)

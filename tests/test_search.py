@@ -1,0 +1,116 @@
+import json
+import socket
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from sarchu.api import create_app
+from sarchu.store import Document, database, ingest, upsert
+
+
+@pytest.fixture
+def local(tmp_path):
+    path = tmp_path / "local.db"
+    with database(path, write=True) as db, Path("examples/demo.jsonl").open("rb") as f:
+        ingest(db, f)
+    with TestClient(create_app(path)) as client:
+        yield client, path
+
+
+def query(client, q, **extra):
+    result = client.post("/v1/search", json={"query": q, **extra})
+    assert result.status_code == 200, result.text
+    return result.json()
+
+
+def test_offline_restart(local, monkeypatch):
+    client, path = local
+
+    def no_network(*args):
+        raise AssertionError("unexpected external socket or DNS")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    q = "مقاله در مورد مريم ميرزاخاني"
+    result = query(client, q)
+    assert [r["lang"] for r in result["items"]] == ["fa", "en"]
+    assert result["related"][0]["evidence_ids"] == [1, 2]
+    assert query(client, q, languages=["en"])["items"][0]["matched_by"] == ["alias"]
+    with TestClient(create_app(path)) as restarted:
+        assert query(restarted, "Maryam Mirzakhani", languages=["fa"])["items"][0]["id"] == 1
+        assert "هندسه" in restarted.get("/v1/documents/1").json()["text"]
+        similar = restarted.get("/v1/documents/1/related").json()["items"]
+        assert similar and all(r["shared_topics"] and r["id"] != 1 for r in similar)
+        assert restarted.get("/v1/documents/123").status_code == 404
+
+
+def test_bad_inputs(local):
+    client, _ = local
+    for q in ["", "***", '"abc', "x" * 257, " ".join(str(i) for i in range(17))]:
+        assert client.post("/v1/search", json={"query": q}).status_code == 422
+    assert query(client, "OR")["items"]  # a literal English word, not a query operator
+    for q in ["NEAR(x)", "foo' --", "fts NOT doc*", "xyzxyz:*"]:
+        assert not query(client, q)["items"]
+    assert client.post("/v1/search", json={"query": "q", "extra": True}).status_code == 422
+    assert client.post("/v1/search", json={"query": "x" * 9000}).status_code == 413
+
+
+def test_pagination(local):
+    client, path = local
+    q = "هندسه"
+    first = query(client, q, limit=1)
+    token = first["next_cursor"]
+    assert token
+    second = query(client, q, limit=1, cursor=token)
+    assert first["items"][0]["id"] != second["items"][0]["id"]
+    assert (
+        client.post("/v1/search", json={"query": "x", "limit": 1, "cursor": token}).status_code
+        == 409
+    )
+    with database(path, write=True) as db:
+        doc = json.loads(Path("examples/demo.jsonl").read_text().splitlines()[0])
+        doc["title"] = "changed"
+        upsert(db, Document(**doc))
+        db.commit()
+    assert (
+        client.post("/v1/search", json={"query": q, "limit": 1, "cursor": token}).status_code == 409
+    )
+
+
+def test_technical_and_quoted(local):
+    client, path = local
+    with database(path, write=True) as db, db:
+        for i, title in enumerate(
+            ["C++", "C#", ".NET", "برنامه می‌رود ۱۲۳", "ice cold tea", "ice tea"]
+        ):
+            upsert(
+                db,
+                Document(
+                    title=title,
+                    url=f"https://example.org/{i}",
+                    lang="en",
+                    license="test",
+                    content_level="metadata",
+                    doi=f"10.1234/TEST.{i}",
+                    kind="paper",
+                ),
+            )
+    for q in ("C++", "C#", ".NET"):
+        assert [x["title"] for x in query(client, q)["items"]] == [q]
+    for q in ("میرود 123", "می رود ۱۲۳", "مي‌رود ١٢٣"):
+        assert query(client, q)["items"][0]["title"].startswith("برنامه")
+    assert len(query(client, "ice tea")["items"]) == 2
+    assert len(query(client, '"ice tea"')["items"]) == 1
+    assert not query(client, "ice", filters={"available_offline": True})["items"]
+    assert query(client, "https://doi.org/10.1234/test.1")["items"][0]["title"] == "C#"
+    assert not query(client, "C++", filters={"type": "article"})["items"]
+    assert query(client, "", filters={"topic": "مدال فیلدز"})["items"]
+
+
+def test_missing_index(tmp_path):
+    with TestClient(create_app(tmp_path / "missing.db")) as client:
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code == 503
+        assert client.post("/v1/search", json={"query": "q"}).status_code == 503
+        assert not (tmp_path / "missing.db").exists()
