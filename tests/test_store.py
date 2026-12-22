@@ -87,17 +87,48 @@ def test_sample(tmp_path):
         db.execute("DELETE FROM documents")
 
 
+def _reset_tombstones(db):
+    db.execute("DROP TABLE tombstones")
+    db.execute("CREATE TABLE tombstones(url TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)")
+
+
+def _reset_sources_v4(db):
+    cols = (
+        "origin, allow_crawl, daily_byte_limit, license_decision, daily_request_limit, "
+        "min_interval_seconds, paused, robots_body, robots_fetched_at, robots_ttl_seconds, "
+        "robots_status, next_allowed_at, in_flight, policy_note"
+    )
+    db.execute(
+        "CREATE TABLE sources_clean("
+        "origin TEXT PRIMARY KEY, allow_crawl INTEGER NOT NULL DEFAULT 0, "
+        "daily_byte_limit INTEGER NOT NULL DEFAULT 0, "
+        "license_decision TEXT NOT NULL DEFAULT 'undecided', "
+        "daily_request_limit INTEGER NOT NULL DEFAULT 0, "
+        "min_interval_seconds REAL NOT NULL DEFAULT 5.0, "
+        "paused INTEGER NOT NULL DEFAULT 0, robots_body TEXT, "
+        "robots_fetched_at REAL, robots_ttl_seconds INTEGER NOT NULL DEFAULT 86400, "
+        "robots_status INTEGER, next_allowed_at REAL NOT NULL DEFAULT 0.0, "
+        "in_flight INTEGER NOT NULL DEFAULT 0, policy_note TEXT NOT NULL DEFAULT '')"
+    )
+    db.execute(f"INSERT INTO sources_clean SELECT {cols} FROM sources")
+    db.execute("DROP TABLE sources")
+    db.execute("ALTER TABLE sources_clean RENAME TO sources")
+
+
 def test_migration_and_history(tmp_path):
     path = tmp_path / "v1.db"
     with database(path, write=True) as db:
         ingest(db, data(DOC))
         # Simulate the original layout without revision metadata.
         with db:
+            db.execute("DROP TABLE outbox")
+            db.execute("DROP TABLE crawl_validators")
             db.execute("DROP TABLE crawl_queue")
             db.execute("DROP TABLE crawl_usage")
             db.execute("DROP TABLE crawl_state")
             db.execute("DROP TABLE revisions")
             db.execute("DROP TABLE sources")
+            _reset_tombstones(db)
             db.execute("PRAGMA user_version=1")
     with pytest.raises(ValueError), database(path):
         pass
@@ -126,9 +157,12 @@ def test_migration_v2_to_v3(tmp_path):
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         db.execute("PRAGMA foreign_keys=OFF")
         with db:
+            db.execute("DROP TABLE outbox")
+            db.execute("DROP TABLE crawl_validators")
             db.execute("DROP TABLE crawl_queue")
             db.execute("DROP TABLE crawl_usage")
             db.execute("DROP TABLE crawl_state")
+            _reset_tombstones(db)
             db.execute(
                 """CREATE TABLE sources_v2(
                    origin TEXT PRIMARY KEY,
@@ -159,13 +193,19 @@ def test_migration_v3_to_v4(tmp_path):
     with database(path, write=True) as db:
         ingest(db, data(DOC))
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        db.execute("PRAGMA foreign_keys=OFF")
         with db:
+            db.execute("DROP TABLE outbox")
+            db.execute("DROP TABLE crawl_validators")
             db.execute("DROP TABLE crawl_queue")
+            _reset_sources_v4(db)
+            _reset_tombstones(db)
             db.execute(
                 "INSERT INTO crawl_usage(origin, day, requests, bytes) "
                 "VALUES('https://example.org', '2026-01-01', 2, 500)"
             )
             db.execute("PRAGMA user_version=3")
+        db.execute("PRAGMA foreign_keys=ON")
     with pytest.raises(ValueError), database(path):
         pass
     with database(path, write=True) as db:
@@ -177,3 +217,32 @@ def test_migration_v3_to_v4(tmp_path):
             ).fetchone()
         ) == (2, 500)
         assert db.execute("SELECT count(*) FROM crawl_queue").fetchone()[0] == 0
+
+
+def test_migration_v4_to_v5_and_prune(tmp_path):
+    path = tmp_path / "v4.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        db.execute("PRAGMA foreign_keys=OFF")
+        with db:
+            db.execute("DROP TABLE outbox")
+            db.execute("DROP TABLE crawl_validators")
+            _reset_sources_v4(db)
+            _reset_tombstones(db)
+            db.execute("PRAGMA user_version=4")
+        db.execute("PRAGMA foreign_keys=ON")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        assert db.execute("SELECT consecutive_errors FROM sources").fetchone()[0] == 0
+        for version_text in ("v2", "v3", "v4"):
+            ingest(db, data(dict(DOC, text=version_text)))
+        from sarchu.store import prune_revisions
+
+        assert prune_revisions(db, keep_latest=2) == 2
+        kept = [r[0] for r in db.execute("SELECT version FROM revisions ORDER BY version")]
+        assert kept == [3, 4]
+        verify(db)

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 4
+SCHEMA = 5
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -129,6 +129,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 3
         if write and version == 3:
             migrate_v3(db)
+            version = 4
+        if write and version == 4:
+            migrate_v4(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -169,9 +172,13 @@ def migrate_v1(db: sqlite3.Connection):
     """Atomic upgrade. v1 retained the current version only, so never invent older history."""
     expected = {"documents", "search_rows", "topics", "fts", "tombstones", "state"}
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"crawl_state", "crawl_usage", "crawl_queue"}.intersection(
-        tables
-    ):
+    if not expected.issubset(tables) or {
+        "crawl_state",
+        "crawl_usage",
+        "crawl_queue",
+        "crawl_validators",
+        "outbox",
+    }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -210,9 +217,13 @@ def migrate_v2(db: sqlite3.Connection) -> None:
         "revisions",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"crawl_state", "crawl_usage", "crawl_queue"}.intersection(
-        tables
-    ):
+    if not expected.issubset(tables) or {
+        "crawl_state",
+        "crawl_usage",
+        "crawl_queue",
+        "crawl_validators",
+        "outbox",
+    }.intersection(tables):
         raise ValueError("Unrelated database")
     cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
     if not {"origin", "allow_crawl", "daily_byte_limit"}.issubset(cols):
@@ -270,7 +281,9 @@ def migrate_v3(db: sqlite3.Connection) -> None:
         "crawl_usage",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or "crawl_queue" in tables:
+    if not expected.issubset(tables) or {"crawl_queue", "crawl_validators", "outbox"}.intersection(
+        tables
+    ):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -299,6 +312,58 @@ def migrate_v3(db: sqlite3.Connection) -> None:
         db.execute("PRAGMA user_version=4")
 
 
+def migrate_v4(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding HTTP validators, error counts, tombstone seq and outbox."""
+    expected = {
+        "documents",
+        "search_rows",
+        "topics",
+        "fts",
+        "tombstones",
+        "state",
+        "sources",
+        "revisions",
+        "crawl_state",
+        "crawl_usage",
+        "crawl_queue",
+    }
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables) or {"crawl_validators", "outbox"}.intersection(tables):
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "ALTER TABLE sources ADD COLUMN consecutive_errors INTEGER NOT NULL DEFAULT 0 "
+            "CHECK(consecutive_errors >= 0)"
+        )
+        db.execute("ALTER TABLE tombstones ADD COLUMN reason TEXT NOT NULL DEFAULT 'deleted'")
+        db.execute("ALTER TABLE tombstones ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE INDEX tombstones_seq ON tombstones(seq)")
+        db.execute("""CREATE TABLE crawl_validators(
+                      url TEXT PRIMARY KEY,
+                      etag TEXT,
+                      last_modified TEXT,
+                      last_checked_at REAL NOT NULL,
+                      not_found_count INTEGER NOT NULL DEFAULT 0
+                        CHECK(not_found_count >= 0))""")
+        db.execute("""CREATE TABLE outbox(
+                      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                      event_key TEXT NOT NULL UNIQUE,
+                      kind TEXT NOT NULL CHECK(kind IN ('upsert','delete','reindex','prune')),
+                      doc_id INTEGER,
+                      url TEXT,
+                      version INTEGER,
+                      payload TEXT NOT NULL DEFAULT '{}',
+                      status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending','leased','done','failed')),
+                      attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
+                      available_at REAL NOT NULL DEFAULT 0.0,
+                      created_at TEXT NOT NULL,
+                      last_error TEXT NOT NULL DEFAULT '')""")
+        db.execute("CREATE INDEX outbox_ready ON outbox(status, available_at, seq)")
+        db.execute("PRAGMA user_version=5")
+
+
 def upsert(db: sqlite3.Connection, d: Document) -> str:
     if db.execute("SELECT 1 FROM tombstones WHERE url=?", (d.url,)).fetchone():
         return "blocked"
@@ -306,14 +371,14 @@ def upsert(db: sqlite3.Connection, d: Document) -> str:
     old = db.execute("SELECT id,digest FROM documents WHERE url=?", (d.url,)).fetchone()
     if old and old["digest"] == digest:
         return "unchanged"
-    docid = db.execute(
+    docid, revision = db.execute(
         """INSERT INTO documents
       (url,title,lang,kind,level,body,license,fetched_at,published_at,aliases,topics,doi,digest)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(url) DO UPDATE SET title=excluded.title,lang=excluded.lang,kind=excluded.kind,
       level=excluded.level,body=excluded.body,license=excluded.license,fetched_at=excluded.fetched_at,
       published_at=excluded.published_at,aliases=excluded.aliases,topics=excluded.topics,
-      doi=excluded.doi,digest=excluded.digest,revision=revision+1 RETURNING id""",
+      doi=excluded.doi,digest=excluded.digest,revision=revision+1 RETURNING id,revision""",
         (
             d.url,
             d.title,
@@ -329,20 +394,77 @@ def upsert(db: sqlite3.Connection, d: Document) -> str:
             d.doi,
             digest,
         ),
-    ).fetchone()[0]
+    ).fetchone()
     if old:
         db.execute("DELETE FROM search_rows WHERE id=?", (docid,))
         db.execute("DELETE FROM topics WHERE doc=?", (docid,))
     record_version(db, docid, d.url)
     project(db, docid, d.title, d.aliases, d.topics, d.text)
     db.executemany("INSERT INTO topics VALUES(?,?)", ((docid, t) for t in d.topics))
+    db.execute(
+        """INSERT OR IGNORE INTO outbox(event_key, kind, doc_id, url, version, created_at)
+           VALUES(?, 'upsert', ?, ?, ?, datetime('now'))""",
+        (f"upsert:{docid}:v{revision}", docid, d.url, revision),
+    )
     return "updated" if old else "inserted"
 
 
-def delete(db: sqlite3.Connection, url: str) -> None:
+def delete(db: sqlite3.Connection, url: str, *, reason: str = "deleted") -> None:
+    if "\0" in reason or not reason.strip() or len(reason) > 128:
+        raise ValueError("Invalid delete reason")
+    canon = canonical(url)
     with db:
-        db.execute("INSERT OR IGNORE INTO tombstones VALUES (?,datetime('now'))", (canonical(url),))
-        db.execute("DELETE FROM documents WHERE url=?", (canonical(url),))
+        row = db.execute("SELECT id, revision FROM documents WHERE url=?", (canon,)).fetchone()
+        next_seq = db.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM tombstones").fetchone()[0]
+        cur = db.execute(
+            "INSERT OR IGNORE INTO tombstones(url, deleted_at, reason, seq) "
+            "VALUES (?, datetime('now'), ?, ?)",
+            (canon, reason.strip(), next_seq),
+        )
+        db.execute("DELETE FROM documents WHERE url=?", (canon,))
+        if cur.rowcount == 1:
+            db.execute(
+                """INSERT OR IGNORE INTO outbox(event_key, kind, doc_id, url, version, payload,
+                   created_at) VALUES(?, 'delete', ?, ?, ?, ?, datetime('now'))""",
+                (
+                    f"delete:{canon}:s{next_seq}",
+                    row["id"] if row else None,
+                    canon,
+                    row["revision"] if row else None,
+                    json.dumps({"reason": reason.strip(), "seq": next_seq}),
+                ),
+            )
+
+
+def tombstones_since(db: sqlite3.Connection, after_seq: int = 0) -> list[dict]:
+    if isinstance(after_seq, bool) or not isinstance(after_seq, int) or after_seq < 0:
+        raise ValueError("Invalid tombstone sequence")
+    rows = db.execute(
+        "SELECT url, deleted_at, reason, seq FROM tombstones WHERE seq > ? ORDER BY seq",
+        (after_seq,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def prune_revisions(db: sqlite3.Connection, *, keep_latest: int = 2) -> int:
+    """Remove obsolete revision rows while always keeping each document's active revision."""
+    if isinstance(keep_latest, bool) or not isinstance(keep_latest, int) or keep_latest < 1:
+        raise ValueError("keep_latest must be >= 1")
+    with db:
+        cur = db.execute(
+            """DELETE FROM revisions
+               WHERE EXISTS (
+                 SELECT 1 FROM documents d
+                 WHERE d.id = revisions.doc
+                   AND revisions.version < d.revision
+               )
+               AND (
+                 SELECT count(*) FROM revisions r2
+                 WHERE r2.doc = revisions.doc AND r2.version > revisions.version
+               ) >= ?""",
+            (keep_latest,),
+        )
+        return cur.rowcount
 
 
 def lines(src: BinaryIO) -> Iterator[bytes | None]:
@@ -420,4 +542,8 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='crawl_queue'"
         ).fetchone():
             raise ValueError("Missing crawl queue")
+        if not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='outbox'"
+        ).fetchone():
+            raise ValueError("Missing outbox")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")
