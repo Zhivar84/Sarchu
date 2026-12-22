@@ -88,7 +88,7 @@ def test_sample(tmp_path):
 
 
 def _drop_later_tables(db, *, include_queue: bool = True):
-    names = ["edges", "entity_aliases", "entities", "outbox", "crawl_validators"]
+    names = ["sync_state", "edges", "entity_aliases", "entities", "outbox", "crawl_validators"]
     if include_queue:
         names.append("crawl_queue")
     for name in names:
@@ -255,7 +255,7 @@ def test_migration_v5_to_v6(tmp_path):
         ingest(db, data(DOC))
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         with db:
-            for name in ("edges", "entity_aliases", "entities"):
+            for name in ("sync_state", "edges", "entity_aliases", "entities"):
                 db.execute(f"DROP TABLE {name}")
             db.execute("PRAGMA user_version=5")
     with pytest.raises(ValueError), database(path):
@@ -264,3 +264,24 @@ def test_migration_v5_to_v6(tmp_path):
         verify(db)
         assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
         assert db.execute("SELECT count(*) FROM entities").fetchone()[0] == 0
+
+
+def test_migration_v6_to_v7(tmp_path):
+    path = tmp_path / "v6.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        max_outbox = db.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0]
+        assert max_outbox >= 1
+        with db:
+            db.execute("DROP TABLE sync_state")
+            db.execute("PRAGMA user_version=6")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        row = db.execute(
+            "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
+        ).fetchone()
+        assert row["stream_id"] and row["applied_seq"] == max_outbox

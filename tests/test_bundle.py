@@ -5,8 +5,12 @@ import socket
 import pytest
 
 from sarchu.bundle import (
+    APPLIED_SEQ_NAME,
     BUNDLE_DB_NAME,
+    DELTA_FILE_NAME,
     MANIFEST_NAME,
+    POINTER_NAME,
+    TOMBSTONE_LEDGER_NAME,
     active_bundle_db,
     apply_delta_bundle,
     create_delta_bundle,
@@ -15,10 +19,11 @@ from sarchu.bundle import (
     rollback_bundle,
     verify_bundle,
 )
+from sarchu.discovery import suggest_terms
 from sarchu.policy import SourcePolicy, set_source_policy
 from sarchu.queue import enqueue
-from sarchu.search import Search, retrieve
-from sarchu.store import database, delete, ingest
+from sarchu.search import Search, document, retrieve
+from sarchu.store import SCHEMA, database, delete, ingest
 
 KEY = b"test-signing-key-32-bytes-sample"
 
@@ -174,3 +179,168 @@ def test_delta_sync_delete_propagation_and_gap_rejection(tmp_path):
     # Re-ingesting the deleted doc must remain blocked by tombstone.
     with database(mirror_db, write=True) as mirror:
         assert ingest(mirror, _doc("https://example.org/2", "Zombie"))["blocked"] == 1
+
+
+def test_rollback_reconciles_deletions_across_search_doc_suggest_and_keeps_source_immutable(
+    tmp_path,
+):
+    src = tmp_path / "src.sqlite3"
+    mirror = tmp_path / "mirror"
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/gone", "Zephyr Removal", "unique zephyr text"))
+        ingest(db, _doc("https://example.org/keep", "Atlas Keep", "stable atlas text"))
+    create_full_bundle(src, tmp_path / "rel-1", bundle_id="rel-1", signing_key=KEY)
+    old_db = install_bundle(tmp_path / "rel-1", mirror, signing_key=KEY, require_signature=True)
+    old_manifest_before = (mirror / "releases" / "rel-1" / MANIFEST_NAME).read_text("utf-8")
+
+    with database(src, write=True) as db:
+        delete(db, "https://example.org/gone", reason="publisher-noindex")
+    create_full_bundle(src, tmp_path / "rel-2", bundle_id="rel-2", signing_key=KEY)
+    install_bundle(tmp_path / "rel-2", mirror, signing_key=KEY, require_signature=True)
+
+    # Signed rollback without key must fail closed and keep rel-2 active.
+    with pytest.raises(ValueError):
+        rollback_bundle(mirror, "rel-1")
+    assert (mirror / POINTER_NAME).read_text("utf-8").strip() == "rel-2"
+
+    rolled = rollback_bundle(mirror, "rel-1", signing_key=KEY, require_signature=True)
+    assert rolled != old_db
+    assert active_bundle_db(mirror) == rolled
+    # Original immutable release stays intact and passes verification.
+    verify_bundle(mirror / "releases" / "rel-1", signing_key=KEY, require_signature=True)
+    assert (mirror / "releases" / "rel-1" / MANIFEST_NAME).read_text("utf-8") == old_manifest_before
+    with database(rolled) as db:
+        assert not retrieve(db, Search(query="Zephyr"))["items"]
+        assert document(db, 1) is None
+        assert not suggest_terms(db, "zeph")
+        assert [x["title"] for x in retrieve(db, Search(query="Atlas"))["items"]] == ["Atlas Keep"]
+        # Reconciled rollback must not regress applied_seq below rel-2.
+        assert db.execute("SELECT applied_seq FROM sync_state").fetchone()[0] == 3
+
+    # Rolling back a second time reuses the verified reconciled release cleanly.
+    rolled_again = rollback_bundle(mirror, "rel-1", signing_key=KEY, require_signature=True)
+    assert rolled_again == rolled
+
+    # Corrupt deletion ledger must fail closed instead of dropping tombstones.
+    (mirror / TOMBSTONE_LEDGER_NAME).write_text("{corrupt-json\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        rollback_bundle(mirror, "rel-1", signing_key=KEY, require_signature=True)
+
+
+def test_delta_replay_stale_pointer_atomicity_and_cross_stream_rejection(tmp_path):
+    src = tmp_path / "src.sqlite3"
+    other_src = tmp_path / "other.sqlite3"
+    mirror = tmp_path / "mirror"
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "First"))
+    create_full_bundle(src, tmp_path / "base", bundle_id="base")
+    dest = install_bundle(tmp_path / "base", mirror)
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Second"))
+    create_delta_bundle(src, tmp_path / "p1", bundle_id="p1", base_seq=1)
+    apply_delta_bundle(dest, tmp_path / "p1", expected_base_seq=1)
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Third"))
+    create_delta_bundle(src, tmp_path / "p2", bundle_id="p2", base_seq=2)
+    apply_delta_bundle(dest, tmp_path / "p2", expected_base_seq=2)
+
+    assert int((mirror / APPLIED_SEQ_NAME).read_text("utf-8").strip()) == 3
+
+    # Even if applied_seq.txt is stale/reset to 1 after restart, DB sync_state rejects replay.
+    (mirror / APPLIED_SEQ_NAME).write_text("1\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        apply_delta_bundle(dest, tmp_path / "p1", expected_base_seq=1)
+    with database(dest) as db:
+        assert db.execute("SELECT title FROM documents").fetchone()[0] == "Third"
+        assert db.execute("SELECT applied_seq FROM sync_state").fetchone()[0] == 3
+
+    # Failing delta midway must roll back both document writes and applied_seq.
+    bad_delta = tmp_path / "bad-delta"
+    bad_delta.mkdir()
+    lines = (
+        json.dumps(
+            {
+                "op": "upsert",
+                "seq": 4,
+                "doc": {
+                    "url": "https://example.org/new",
+                    "title": "Should Roll Back",
+                    "lang": "en",
+                    "kind": "article",
+                    "content_level": "abstract",
+                    "license": "cc-by-4.0",
+                    "text": "temporary",
+                    "aliases": [],
+                    "topics": [],
+                    "fetched_at": None,
+                    "published_at": None,
+                    "doi": None,
+                },
+            }
+        )
+        + "\n"
+        + json.dumps({"op": "unknown-op", "seq": 5})
+        + "\n"
+    )
+    delta_file = bad_delta / DELTA_FILE_NAME
+    delta_file.write_text(lines, encoding="utf-8")
+    import hashlib
+
+    raw_bytes = delta_file.read_bytes()
+    with database(dest) as db:
+        stream_id = db.execute("SELECT stream_id FROM sync_state").fetchone()[0]
+    (bad_delta / MANIFEST_NAME).write_text(
+        json.dumps(
+            {
+                "bundle_id": "bad",
+                "kind": "delta",
+                "schema_version": SCHEMA,
+                "normalizer_version": 2,
+                "stream_id": stream_id,
+                "base_seq": 3,
+                "target_seq": 5,
+                "records": 2,
+                "created_at": "2026-01-01T00:00:00Z",
+                "files": {
+                    DELTA_FILE_NAME: {
+                        "bytes": len(raw_bytes),
+                        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        apply_delta_bundle(dest, bad_delta, expected_base_seq=3)
+    with database(dest) as db:
+        assert db.execute("SELECT count(*) FROM documents").fetchone()[0] == 1
+        assert db.execute("SELECT title FROM documents").fetchone()[0] == "Third"
+        assert db.execute("SELECT applied_seq FROM sync_state").fetchone()[0] == 3
+
+    # Delta from a different source stream_id must be rejected even with matching sequence.
+    with database(other_src, write=True) as db:
+        ingest(db, _doc("https://other.example/1", "Other1"))
+        ingest(db, _doc("https://other.example/2", "Other2"))
+        ingest(db, _doc("https://other.example/3", "Other3"))
+        ingest(db, _doc("https://other.example/4", "Other4"))
+    create_delta_bundle(other_src, tmp_path / "other-delta", bundle_id="od", base_seq=3)
+    with pytest.raises(ValueError):
+        apply_delta_bundle(dest, tmp_path / "other-delta", expected_base_seq=3)
+
+    # Delete propagated via delta must also survive subsequent rollback via ledger.
+    with database(src, write=True) as db:
+        delete(db, "https://example.org/a", reason="takedown")
+    create_delta_bundle(src, tmp_path / "p3", bundle_id="p3", base_seq=3)
+    apply_delta_bundle(dest, tmp_path / "p3", expected_base_seq=3)
+    assert int((mirror / APPLIED_SEQ_NAME).read_text("utf-8").strip()) == 4
+    # Simulate an older full bundle without the tombstone being installed later.
+    with database(tmp_path / "pre-del.sqlite3", write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Resurrect Attempt"))
+    create_full_bundle(tmp_path / "pre-del.sqlite3", tmp_path / "pre-del", bundle_id="pre-del")
+    installed = install_bundle(tmp_path / "pre-del", mirror)
+    with database(installed) as db:
+        assert not retrieve(db, Search(query="Resurrect"))["items"]

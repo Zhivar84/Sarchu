@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -16,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 6
+SCHEMA = 7
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -135,6 +136,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 5
         if write and version == 5:
             migrate_v5(db)
+            version = 6
+        if write and version == 6:
+            migrate_v6(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -184,6 +188,7 @@ def migrate_v1(db: sqlite3.Connection):
         "entities",
         "entity_aliases",
         "edges",
+        "sync_state",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -232,6 +237,7 @@ def migrate_v2(db: sqlite3.Connection) -> None:
         "entities",
         "entity_aliases",
         "edges",
+        "sync_state",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
@@ -297,6 +303,7 @@ def migrate_v3(db: sqlite3.Connection) -> None:
         "entities",
         "entity_aliases",
         "edges",
+        "sync_state",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -348,6 +355,7 @@ def migrate_v4(db: sqlite3.Connection) -> None:
         "entities",
         "entity_aliases",
         "edges",
+        "sync_state",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -402,9 +410,12 @@ def migrate_v5(db: sqlite3.Connection) -> None:
         "outbox",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or {"entities", "entity_aliases", "edges"}.intersection(
-        tables
-    ):
+    if not expected.issubset(tables) or {
+        "entities",
+        "entity_aliases",
+        "edges",
+        "sync_state",
+    }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -436,6 +447,45 @@ def migrate_v5(db: sqlite3.Connection) -> None:
         db.execute("CREATE INDEX edges_dst ON edges(dst, relation)")
         db.execute("CREATE INDEX edges_doc ON edges(evidence_doc)")
         db.execute("PRAGMA user_version=6")
+
+
+def migrate_v6(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding durable stream identity and applied delta sequence state."""
+    expected = {
+        "documents",
+        "search_rows",
+        "topics",
+        "fts",
+        "tombstones",
+        "state",
+        "sources",
+        "revisions",
+        "crawl_state",
+        "crawl_usage",
+        "crawl_queue",
+        "crawl_validators",
+        "outbox",
+        "entities",
+        "entity_aliases",
+        "edges",
+    }
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables) or "sync_state" in tables:
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE sync_state(
+                      singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                      stream_id TEXT NOT NULL CHECK(length(stream_id) > 0),
+                      applied_seq INTEGER NOT NULL DEFAULT 0 CHECK(applied_seq >= 0),
+                      updated_at TEXT NOT NULL)""")
+        max_outbox = int(db.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0])
+        db.execute(
+            """INSERT INTO sync_state(singleton, stream_id, applied_seq, updated_at)
+               VALUES(1, ?, ?, datetime('now'))""",
+            (uuid.uuid4().hex, max_outbox),
+        )
+        db.execute("PRAGMA user_version=7")
 
 
 def upsert(db: sqlite3.Connection, d: Document) -> str:
@@ -624,4 +674,11 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='entities'"
         ).fetchone():
             raise ValueError("Missing entities")
+        if (
+            not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sync_state'"
+            ).fetchone()
+            or not db.execute("SELECT 1 FROM sync_state WHERE singleton=1").fetchone()
+        ):
+            raise ValueError("Missing sync state")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")
