@@ -10,9 +10,17 @@ from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
 
+from .discovery import spell_suggest, suggest_terms
 from .search import Search, StaleCursor, document, related, retrieve
 from .store import database, stats
+
+
+class SuggestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    prefix: str = Field(min_length=2, max_length=64)
+    limit: int = Field(default=8, ge=1, le=10)
 
 
 def create_app(path: Path) -> FastAPI:
@@ -105,6 +113,16 @@ def create_app(path: Path) -> FastAPI:
                 raise HTTPException(409, "stale-cursor") from exc
             except ValueError as exc:
                 raise HTTPException(422, "invalid-query") from exc
+
+        return read(run)
+
+    @app.post("/v1/suggest")
+    def suggest(request: SuggestRequest):
+        def run(db):
+            return {
+                "items": suggest_terms(db, request.prefix, limit=request.limit),
+                "spelling": spell_suggest(db, request.prefix),
+            }
 
         return read(run)
 
