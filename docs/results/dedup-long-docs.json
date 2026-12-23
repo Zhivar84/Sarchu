@@ -1,0 +1,585 @@
+{
+  "base": "fdba9afc78d42363b8ce672ccfe0ac0ab364ef9b",
+  "environment": "Linux Python 3.12.14, CPU quota 2, cgroup 8 GiB, AS limit 2 GiB per benchmark process. Overlapping workloads, repeat 500 pairs pinned to CPU 1. Sample98 = offline probes against prior pilot.",
+  "tests": {
+    "pytest": 141,
+    "dev": 21,
+    "test": 9
+  },
+  "runs": {
+    "before50": {
+      "documents": 50,
+      "words_per_doc": 6000,
+      "baseline_peak_mib": 40.49,
+      "checks": [
+        {
+          "test": "cold_exact",
+          "elapsed_s": 0.79633,
+          "cpu_s": 0.79128,
+          "peak_mib": 61.79,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_exact",
+          "elapsed_s": 0.00405,
+          "cpu_s": 0.00398,
+          "peak_mib": 61.79,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_unrelated",
+          "elapsed_s": 0.47448,
+          "cpu_s": 0.47355,
+          "peak_mib": 61.79,
+          "fallback_reads": 50,
+          "kind": "unique"
+        },
+        {
+          "test": "warm_near",
+          "elapsed_s": 0.47176,
+          "cpu_s": 0.47097,
+          "peak_mib": 61.79,
+          "fallback_reads": 50,
+          "kind": "near"
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 50,
+        "retained_docs": 0,
+        "disk_fallback_docs": 50,
+        "stored_signature_shingles": 0,
+        "inverted_index_shingles": 0,
+        "total_shingles": 0,
+        "hits": 150,
+        "misses": 50,
+        "evictions": 0,
+        "disk_fallback_reads": 100
+      }
+    },
+    "after50": {
+      "documents": 50,
+      "words_per_doc": 6000,
+      "baseline_peak_mib": 40.6,
+      "checks": [
+        {
+          "test": "cold_exact",
+          "elapsed_s": 0.78227,
+          "cpu_s": 0.78103,
+          "peak_mib": 40.6,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_exact",
+          "elapsed_s": 0.00507,
+          "cpu_s": 0.00509,
+          "peak_mib": 40.6,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_unrelated",
+          "elapsed_s": 0.01013,
+          "cpu_s": 0.01011,
+          "peak_mib": 40.6,
+          "fallback_reads": 0,
+          "kind": "unique"
+        },
+        {
+          "test": "warm_near",
+          "elapsed_s": 0.02415,
+          "cpu_s": 0.02412,
+          "peak_mib": 40.6,
+          "fallback_reads": 1,
+          "kind": "near"
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 50,
+        "retained_docs": 0,
+        "disk_fallback_docs": 50,
+        "bitmap_bytes": 438144,
+        "stored_signature_shingles": 0,
+        "inverted_index_shingles": 0,
+        "total_shingles": 0,
+        "hits": 150,
+        "misses": 50,
+        "evictions": 0,
+        "disk_fallback_reads": 1
+      }
+    },
+    "before500": {
+      "documents": 500,
+      "words_per_doc": 6000,
+      "baseline_peak_mib": 44.64,
+      "checks": [
+        {
+          "test": "cold_exact",
+          "elapsed_s": 8.08236,
+          "cpu_s": 8.06424,
+          "peak_mib": 308.17,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_exact",
+          "elapsed_s": 0.01797,
+          "cpu_s": 0.018,
+          "peak_mib": 308.17,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_unrelated",
+          "elapsed_s": 4.96279,
+          "cpu_s": 4.95218,
+          "peak_mib": 308.17,
+          "fallback_reads": 500,
+          "kind": "unique"
+        },
+        {
+          "test": "warm_near",
+          "elapsed_s": 4.92293,
+          "cpu_s": 4.91084,
+          "peak_mib": 308.17,
+          "fallback_reads": 500,
+          "kind": "near"
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 500,
+        "retained_docs": 0,
+        "disk_fallback_docs": 500,
+        "stored_signature_shingles": 0,
+        "inverted_index_shingles": 0,
+        "total_shingles": 0,
+        "hits": 1500,
+        "misses": 500,
+        "evictions": 0,
+        "disk_fallback_reads": 1000
+      }
+    },
+    "after500": {
+      "documents": 500,
+      "words_per_doc": 6000,
+      "baseline_peak_mib": 44.79,
+      "checks": [
+        {
+          "test": "cold_exact",
+          "elapsed_s": 16.7166,
+          "cpu_s": 14.3183,
+          "peak_mib": 50.7,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_exact",
+          "elapsed_s": 0.02334,
+          "cpu_s": 0.02337,
+          "peak_mib": 50.7,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_unrelated",
+          "elapsed_s": 0.06878,
+          "cpu_s": 0.0438,
+          "peak_mib": 50.7,
+          "fallback_reads": 0,
+          "kind": "unique"
+        },
+        {
+          "test": "warm_near",
+          "elapsed_s": 0.08657,
+          "cpu_s": 0.05834,
+          "peak_mib": 51.06,
+          "fallback_reads": 1,
+          "kind": "near"
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 500,
+        "retained_docs": 0,
+        "disk_fallback_docs": 500,
+        "bitmap_bytes": 4381492,
+        "stored_signature_shingles": 0,
+        "inverted_index_shingles": 0,
+        "total_shingles": 0,
+        "hits": 1500,
+        "misses": 500,
+        "evictions": 0,
+        "disk_fallback_reads": 1
+      }
+    },
+    "beforeRepeat": {
+      "documents": 500,
+      "words_per_doc": 6000,
+      "baseline_peak_mib": 44.52,
+      "checks": [
+        {
+          "test": "cold_exact",
+          "elapsed_s": 11.83503,
+          "cpu_s": 10.69113,
+          "peak_mib": 308.27,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_exact",
+          "elapsed_s": 0.06205,
+          "cpu_s": 0.0331,
+          "peak_mib": 308.27,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_unrelated",
+          "elapsed_s": 15.15757,
+          "cpu_s": 12.76098,
+          "peak_mib": 308.27,
+          "fallback_reads": 500,
+          "kind": "unique"
+        },
+        {
+          "test": "warm_near",
+          "elapsed_s": 10.1111,
+          "cpu_s": 8.56246,
+          "peak_mib": 308.27,
+          "fallback_reads": 500,
+          "kind": "near"
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 500,
+        "retained_docs": 0,
+        "disk_fallback_docs": 500,
+        "stored_signature_shingles": 0,
+        "inverted_index_shingles": 0,
+        "total_shingles": 0,
+        "hits": 1500,
+        "misses": 500,
+        "evictions": 0,
+        "disk_fallback_reads": 1000
+      }
+    },
+    "afterRepeat": {
+      "documents": 500,
+      "words_per_doc": 6000,
+      "baseline_peak_mib": 44.7,
+      "checks": [
+        {
+          "test": "cold_exact",
+          "elapsed_s": 12.47289,
+          "cpu_s": 12.35456,
+          "peak_mib": 50.5,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_exact",
+          "elapsed_s": 0.02741,
+          "cpu_s": 0.02745,
+          "peak_mib": 50.5,
+          "fallback_reads": 0,
+          "kind": "exact"
+        },
+        {
+          "test": "warm_unrelated",
+          "elapsed_s": 0.03906,
+          "cpu_s": 0.03907,
+          "peak_mib": 50.5,
+          "fallback_reads": 0,
+          "kind": "unique"
+        },
+        {
+          "test": "warm_near",
+          "elapsed_s": 0.05909,
+          "cpu_s": 0.0591,
+          "peak_mib": 50.86,
+          "fallback_reads": 1,
+          "kind": "near"
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 500,
+        "retained_docs": 0,
+        "disk_fallback_docs": 500,
+        "bitmap_bytes": 4381492,
+        "stored_signature_shingles": 0,
+        "inverted_index_shingles": 0,
+        "total_shingles": 0,
+        "hits": 1500,
+        "misses": 500,
+        "evictions": 0,
+        "disk_fallback_reads": 1
+      }
+    },
+    "1k": {
+      "initial": 81722,
+      "stages": [
+        {
+          "processed": 100,
+          "elapsed_s": 2.607,
+          "crawl_cpu_s": 1.1,
+          "added": 100,
+          "crawler_peak_mib": 47.82,
+          "http_p95_ms": 17.053
+        },
+        {
+          "processed": 500,
+          "elapsed_s": 8.393,
+          "crawl_cpu_s": 3.954,
+          "added": 500,
+          "crawler_peak_mib": 60.22,
+          "http_p95_ms": 25.33
+        },
+        {
+          "processed": 1000,
+          "elapsed_s": 16.957,
+          "crawl_cpu_s": 7.833,
+          "added": 1000,
+          "crawler_peak_mib": 63.47,
+          "http_p95_ms": 27.628
+        }
+      ],
+      "outcomes": {
+        "ok": 1000
+      },
+      "http": {
+        "requests": 85,
+        "errors": {},
+        "results": {
+          "empty": 15,
+          "hits": 70
+        },
+        "p50_ms": 15.368,
+        "p95_ms": 27.628,
+        "p99_ms": 58.781,
+        "max_ms": 58.78093299543252
+      },
+      "server_peak_mib": 46.14,
+      "integrity": "ok",
+      "queue": {
+        "done": 1000
+      },
+      "db_bytes": 121344000
+    },
+    "heldout": {
+      "split": "heldout",
+      "sqlite": "3.53.1",
+      "db_bytes": 117936128,
+      "documents": 81722,
+      "sources": {
+        "fa": {
+          "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+          "articles": 120,
+          "passages": 1103,
+          "answerable": 5995,
+          "excluded_unanswerable": 1981
+        },
+        "en": {
+          "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+          "articles": 48,
+          "passages": 2067,
+          "answerable": 10570,
+          "excluded_unanswerable": 0
+        }
+      },
+      "scores": {
+        "fa": {
+          "n": 4799,
+          "invalid": 339,
+          "empty": 169,
+          "partial": 3850,
+          "top1": 3853,
+          "top10": 4203,
+          "hit_at_10": 0.8758,
+          "mrr_at_10": 0.8336,
+          "latency_ms": {
+            "p50": 1.616,
+            "p95": 3.183,
+            "p99": 4.993
+          }
+        },
+        "en": {
+          "n": 8474,
+          "invalid": 70,
+          "empty": 608,
+          "partial": 7065,
+          "top1": 5088,
+          "top10": 6591,
+          "hit_at_10": 0.7778,
+          "mrr_at_10": 0.6673,
+          "latency_ms": {
+            "p50": 1.882,
+            "p95": 3.9,
+            "p99": 6.026
+          }
+        }
+      },
+      "process_peak_mib": 50.25
+    },
+    "10k": {
+      "long_text_dedup": {
+        "docs": 100,
+        "total_chars": 2216900,
+        "lookups": 20,
+        "elapsed_s": 3.9699,
+        "cpu_s": 2.837,
+        "cache_stats": {
+          "databases": 1,
+          "entries": 100,
+          "retained_docs": 100,
+          "disk_fallback_docs": 0,
+          "bitmap_bytes": 57200,
+          "stored_signature_shingles": 239600,
+          "inverted_index_shingles": 239600,
+          "total_shingles": 239600,
+          "hits": 1900,
+          "misses": 100,
+          "evictions": 0,
+          "disk_fallback_reads": 0
+        }
+      },
+      "crawl_scale": {
+        "total_pages": 10000,
+        "num_hosts": 20,
+        "profile": "small",
+        "stages": [
+          {
+            "processed": 100,
+            "documents": 100,
+            "elapsed_s": 2.231,
+            "crawl_cpu_s": 0.927,
+            "db_bytes": 5054472,
+            "rss_mib": 124.09,
+            "search_p95_ms": 2.337
+          },
+          {
+            "processed": 500,
+            "documents": 500,
+            "elapsed_s": 14.036,
+            "crawl_cpu_s": 7.178,
+            "db_bytes": 7196704,
+            "rss_mib": 124.13,
+            "search_p95_ms": 1.863
+          },
+          {
+            "processed": 1000,
+            "documents": 1000,
+            "elapsed_s": 26.529,
+            "crawl_cpu_s": 15.58,
+            "db_bytes": 10208512,
+            "rss_mib": 124.14,
+            "search_p95_ms": 1.822
+          },
+          {
+            "processed": 2500,
+            "documents": 2500,
+            "elapsed_s": 58.259,
+            "crawl_cpu_s": 41.592,
+            "db_bytes": 15201536,
+            "rss_mib": 126.58,
+            "search_p95_ms": 4.589
+          },
+          {
+            "processed": 5000,
+            "documents": 5000,
+            "elapsed_s": 129.033,
+            "crawl_cpu_s": 95.952,
+            "db_bytes": 23458120,
+            "rss_mib": 129.09,
+            "search_p95_ms": 25.71
+          },
+          {
+            "processed": 7500,
+            "documents": 7500,
+            "elapsed_s": 165.042,
+            "crawl_cpu_s": 124.671,
+            "db_bytes": 31068488,
+            "rss_mib": 130.73,
+            "search_p95_ms": 18.442
+          },
+          {
+            "processed": 10000,
+            "documents": 10000,
+            "elapsed_s": 189.354,
+            "crawl_cpu_s": 142.66,
+            "db_bytes": 39851496,
+            "rss_mib": 130.73,
+            "search_p95_ms": 14.347
+          }
+        ],
+        "outcomes": {
+          "ok": 10000
+        },
+        "integrity": "ok",
+        "cache_stats": {
+          "databases": 1,
+          "entries": 500,
+          "retained_docs": 500,
+          "disk_fallback_docs": 0,
+          "bitmap_bytes": 281880,
+          "stored_signature_shingles": 31500,
+          "inverted_index_shingles": 31500,
+          "total_shingles": 31500,
+          "hits": 4864751,
+          "misses": 9999,
+          "evictions": 9499,
+          "disk_fallback_reads": 0
+        }
+      }
+    },
+    "sample98": {
+      "documents": 98,
+      "checks": [
+        {
+          "test": "cold_short",
+          "cpu_s": 5.2602,
+          "kind": "unique",
+          "reads": 0,
+          "lang": "en",
+          "peak_mib": 82.06
+        },
+        {
+          "test": "warm_fa",
+          "cpu_s": 0.0197,
+          "kind": "unique",
+          "reads": 0,
+          "lang": "fa",
+          "peak_mib": 82.06
+        },
+        {
+          "test": "warm_en",
+          "cpu_s": 0.0112,
+          "kind": "unique",
+          "reads": 0,
+          "lang": "en",
+          "peak_mib": 82.06
+        }
+      ],
+      "stats": {
+        "databases": 1,
+        "entries": 98,
+        "retained_docs": 41,
+        "disk_fallback_docs": 57,
+        "bitmap_bytes": 522956,
+        "stored_signature_shingles": 104003,
+        "inverted_index_shingles": 104003,
+        "total_shingles": 104003,
+        "hits": 196,
+        "misses": 98,
+        "evictions": 0,
+        "disk_fallback_reads": 0
+      }
+    }
+  }
+}
