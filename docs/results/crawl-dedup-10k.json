@@ -1,0 +1,99 @@
+{
+  "long_text_dedup": {
+    "docs": 100,
+    "total_chars": 2216900,
+    "lookups": 20,
+    "elapsed_s": 2.3535,
+    "cpu_s": 2.1719,
+    "cache_stats": {
+      "databases": 1,
+      "entries": 100,
+      "total_shingles": 239600,
+      "hits": 1900,
+      "misses": 100,
+      "evictions": 0
+    }
+  },
+  "crawl_scale": {
+    "total_pages": 10000,
+    "num_hosts": 20,
+    "profile": "small",
+    "stages": [
+      {
+        "processed": 100,
+        "documents": 100,
+        "elapsed_s": 7.281,
+        "crawl_cpu_s": 2.047,
+        "db_bytes": 5054472,
+        "rss_mib": null,
+        "search_p95_ms": 2.924
+      },
+      {
+        "processed": 500,
+        "documents": 500,
+        "elapsed_s": 30.984,
+        "crawl_cpu_s": 9.281,
+        "db_bytes": 7196704,
+        "rss_mib": null,
+        "search_p95_ms": 1.733
+      },
+      {
+        "processed": 1000,
+        "documents": 1000,
+        "elapsed_s": 63.343,
+        "crawl_cpu_s": 21.453,
+        "db_bytes": 10208512,
+        "rss_mib": null,
+        "search_p95_ms": 2.884
+      },
+      {
+        "processed": 2500,
+        "documents": 2500,
+        "elapsed_s": 139.843,
+        "crawl_cpu_s": 62.594,
+        "db_bytes": 15201536,
+        "rss_mib": null,
+        "search_p95_ms": 7.961
+      },
+      {
+        "processed": 5000,
+        "documents": 5000,
+        "elapsed_s": 237.015,
+        "crawl_cpu_s": 112.406,
+        "db_bytes": 23058480,
+        "rss_mib": null,
+        "search_p95_ms": 7.438
+      },
+      {
+        "processed": 7500,
+        "documents": 7500,
+        "elapsed_s": 323.25,
+        "crawl_cpu_s": 152.812,
+        "db_bytes": 30668848,
+        "rss_mib": null,
+        "search_p95_ms": 12.03
+      },
+      {
+        "processed": 10000,
+        "documents": 10000,
+        "elapsed_s": 395.0,
+        "crawl_cpu_s": 179.625,
+        "db_bytes": 38476640,
+        "rss_mib": null,
+        "search_p95_ms": 19.987
+      }
+    ],
+    "outcomes": {
+      "ok": 10000
+    },
+    "integrity": "ok",
+    "cache_stats": {
+      "databases": 1,
+      "entries": 500,
+      "total_shingles": 31500,
+      "hits": 4864751,
+      "misses": 9999,
+      "evictions": 9499
+    }
+  }
+}

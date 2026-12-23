@@ -9,7 +9,6 @@ import collections
 import json
 import math
 import os
-import resource
 import socket
 import sqlite3
 import subprocess
@@ -18,6 +17,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None  # type: ignore[assignment]
 
 import httpx
 
@@ -138,8 +142,10 @@ def load(path, db):
                     elapsed_s=round(time.monotonic() - start, 3),
                     crawl_cpu_s=round(time.process_time() - cpu, 3),
                     added=db.execute("select count(*) from documents").fetchone()[0] - initial,
-                    crawler_peak_mib=round(
-                        resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 2
+                    crawler_peak_mib=(
+                        round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 2)
+                        if resource is not None
+                        else None
                     ),
                     http_p95_ms=percentile(latencies, 0.95),
                 )
@@ -165,7 +171,11 @@ def load(path, db):
             p99_ms=percentile(latencies, 0.99),
             max_ms=max(latencies),
         ),
-        server_peak_mib=round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, 2),
+        server_peak_mib=(
+            round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, 2)
+            if resource is not None
+            else None
+        ),
     )
 
 
