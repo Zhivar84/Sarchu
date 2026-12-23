@@ -27,6 +27,7 @@ BUNDLE_DB_NAME = "sarchu.sqlite3"
 DELTA_FILE_NAME = "delta.jsonl"
 POINTER_NAME = "active_bundle.txt"
 ACTIVE_WORK_NAME = "active_work.txt"
+ACTIVE_STATE_NAME = "active_state.json"
 WORK_DIR_NAME = "work"
 APPLIED_SEQ_NAME = "applied_seq.txt"
 TOMBSTONE_LEDGER_NAME = "tombstones.jsonl"
@@ -290,6 +291,36 @@ def _prepare_work_db(
     return slot, target_dir / BUNDLE_DB_NAME
 
 
+def _read_active_state(install_root: Path) -> dict | None:
+    """Read authoritative activation state JSON, failing closed on corruption or symlinks."""
+    path = install_root / ACTIVE_STATE_NAME
+    if not path.exists():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid-active-state")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid-active-state") from exc
+    if not isinstance(data, dict):
+        raise ValueError("invalid-active-state")
+    bundle_id = data.get("bundle_id")
+    work_slot = data.get("work_slot")
+    if not isinstance(bundle_id, str) or not isinstance(work_slot, str):
+        raise ValueError("invalid-active-state")
+    _validate_bundle_id(bundle_id, "invalid-active-state")
+    _validate_bundle_id(work_slot, "invalid-active-state")
+    return data
+
+
+def _resolve_work_db(install_root: Path, slot: str) -> Path:
+    work_root = (install_root / WORK_DIR_NAME).resolve()
+    work_db = work_root / slot / BUNDLE_DB_NAME
+    if work_db.is_symlink() or not work_db.is_file() or work_root not in work_db.resolve().parents:
+        raise ValueError("missing-active-db")
+    return work_db
+
+
 def _activate_release(
     install_root: Path,
     *,
@@ -298,11 +329,40 @@ def _activate_release(
     applied_seq: int,
     ledger: dict[str, dict[str, str]],
 ) -> None:
-    """Persist deletion ledger and atomically switch active release, working copy and seq."""
+    """Commit activation in one atomic state file, then refresh compatibility pointers."""
     _write_tombstone_ledger(install_root, ledger)
+    work_db = _resolve_work_db(install_root, work_slot)
+    stream_id, db_seq = _db_sync_state(work_db)
+    state = {
+        "bundle_id": activated_id,
+        "work_slot": work_slot,
+        "schema_version": SCHEMA,
+        "stream_id": stream_id,
+        "applied_seq": db_seq,
+        "updated_at": _utc_now(),
+    }
+    _atomic_write_text(
+        install_root / ACTIVE_STATE_NAME,
+        json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
     _atomic_write_text(install_root / ACTIVE_WORK_NAME, f"{work_slot}\n")
     _atomic_write_text(install_root / POINTER_NAME, f"{activated_id}\n")
     _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{applied_seq}\n")
+
+
+def sync_mirror_pointers(install_root: Path) -> Path:
+    """Rebuild compatibility pointer files from authoritative active_state.json after a crash."""
+    state = _read_active_state(install_root)
+    if state is None:
+        raise ValueError("missing-active-state")
+    work_slot = str(state["work_slot"])
+    bundle_id = str(state["bundle_id"])
+    work_db = _resolve_work_db(install_root, work_slot)
+    _, db_seq = _db_sync_state(work_db)
+    _atomic_write_text(install_root / ACTIVE_WORK_NAME, f"{work_slot}\n")
+    _atomic_write_text(install_root / POINTER_NAME, f"{bundle_id}\n")
+    _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{db_seq}\n")
+    return work_db
 
 
 def _collect_authoritative_tombstones(
@@ -312,8 +372,7 @@ def _collect_authoritative_tombstones(
     ledger = _read_tombstone_ledger(install_root)
     active_sync: tuple[str, int] | None = None
     active_db: Path | None = None
-    pointer = install_root / POINTER_NAME
-    if pointer.exists():
+    if (install_root / ACTIVE_STATE_NAME).exists() or (install_root / POINTER_NAME).exists():
         try:
             active_db = active_bundle_db(install_root)
             active_tombs = _db_tombstones(active_db)
@@ -449,18 +508,25 @@ def _mirror_root_for_db(target_db: Path) -> Path | None:
     resolved = target_db.resolve()
     if resolved.name == BUNDLE_DB_NAME and resolved.parent.parent.name == WORK_DIR_NAME:
         root = resolved.parent.parent.parent
-        if (root / POINTER_NAME).is_file():
+        if (root / ACTIVE_STATE_NAME).is_file() or (root / POINTER_NAME).is_file():
             return root
     return None
 
 
-def _sanitize_snapshot(db_path: Path) -> None:
+def _sanitize_snapshot(db_path: Path, *, reset_outbox_seq: bool = False) -> None:
     with database(db_path, write=True) as snap:
         with snap:
             snap.execute("DELETE FROM crawl_queue")
             snap.execute("DELETE FROM crawl_validators")
             snap.execute("DELETE FROM crawl_usage")
             snap.execute("DELETE FROM outbox")
+            if (
+                reset_outbox_seq
+                and snap.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sqlite_sequence'"
+                ).fetchone()
+            ):
+                snap.execute("DELETE FROM sqlite_sequence WHERE name='outbox'")
             snap.execute("UPDATE sources SET in_flight=0, next_allowed_at=0.0, robots_body=NULL")
             snap.execute(
                 """UPDATE crawl_state SET paused=1, pause_reason='bundle-safe-default',
@@ -520,7 +586,7 @@ def create_full_bundle(
         else:
             outbox_seq = max(local_outbox_seq, synced_seq)
         if sanitize:
-            _sanitize_snapshot(dest_db)
+            _sanitize_snapshot(dest_db, reset_outbox_seq=rotate_stream)
         with database(dest_db, write=True) as snap:
             with snap:
                 snap.execute(
@@ -804,6 +870,25 @@ def rollback_bundle(
 
 
 def active_bundle_db(install_root: Path) -> Path:
+    """Resolve the active DB from active_state.json, failing closed on partial activation."""
+    state = _read_active_state(install_root)
+    if state is not None:
+        bundle_id = str(state["bundle_id"])
+        work_slot = str(state["work_slot"])
+        pointer = install_root / POINTER_NAME
+        if pointer.exists():
+            if pointer.is_symlink() or not pointer.is_file():
+                raise ValueError("incomplete-activation")
+            if pointer.read_text(encoding="utf-8").strip() != bundle_id:
+                raise ValueError("incomplete-activation")
+        work_pointer = install_root / ACTIVE_WORK_NAME
+        if work_pointer.exists():
+            if work_pointer.is_symlink() or not work_pointer.is_file():
+                raise ValueError("incomplete-activation")
+            if work_pointer.read_text(encoding="utf-8").strip() != work_slot:
+                raise ValueError("incomplete-activation")
+        return _resolve_work_db(install_root, work_slot)
+
     pointer = install_root / POINTER_NAME
     if not pointer.is_file():
         raise ValueError("no-active-bundle")
@@ -815,18 +900,16 @@ def active_bundle_db(install_root: Path) -> Path:
             raise ValueError("invalid-active-work")
         slot = work_pointer.read_text(encoding="utf-8").strip()
         _validate_bundle_id(slot, "invalid-active-work")
-        work_root = (install_root / WORK_DIR_NAME).resolve()
-        work_db = work_root / slot / BUNDLE_DB_NAME
-        if (
-            work_db.is_symlink()
-            or not work_db.is_file()
-            or work_root not in work_db.resolve().parents
-        ):
-            raise ValueError("missing-active-db")
-        return work_db
+        return _resolve_work_db(install_root, slot)
+    # Never fall back to immutable releases/<id>/ when a managed work/ directory exists.
+    if (install_root / WORK_DIR_NAME).exists():
+        raise ValueError("missing-active-work")
     db_path = install_root / "releases" / bundle_id / BUNDLE_DB_NAME
     if not db_path.is_file():
         raise ValueError("missing-active-db")
+    ledger = _read_tombstone_ledger(install_root)
+    if ledger and any(url not in _db_tombstones(db_path) for url in ledger):
+        raise ValueError("missing-active-work")
     return db_path
 
 
@@ -1071,5 +1154,13 @@ def apply_delta_bundle(
                 mirror_root, _merge_tombstones(existing_ledger, applied_deletes)
             )
         if active_bundle_db(mirror_root).resolve() == target_db.resolve():
+            state = _read_active_state(mirror_root)
+            if state is not None and state["work_slot"] == target_db.parent.name:
+                state["applied_seq"] = manifest["target_seq"]
+                state["updated_at"] = _utc_now()
+                _atomic_write_text(
+                    mirror_root / ACTIVE_STATE_NAME,
+                    json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                )
             _atomic_write_text(mirror_root / APPLIED_SEQ_NAME, f"{manifest['target_seq']}\n")
     return stats

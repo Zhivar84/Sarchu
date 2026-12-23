@@ -5,6 +5,8 @@ import socket
 import pytest
 
 from sarchu.bundle import (
+    ACTIVE_STATE_NAME,
+    ACTIVE_WORK_NAME,
     APPLIED_SEQ_NAME,
     BUNDLE_DB_NAME,
     DELTA_FILE_NAME,
@@ -17,6 +19,7 @@ from sarchu.bundle import (
     create_full_bundle,
     install_bundle,
     rollback_bundle,
+    sync_mirror_pointers,
     verify_bundle,
 )
 from sarchu.discovery import suggest_terms
@@ -464,3 +467,79 @@ def test_intentional_rejections_keep_active_release_healthy_and_seq_truthful(tmp
         db.execute("DELETE FROM outbox WHERE seq <= 3")
     with pytest.raises(ValueError, match="delta-gap"):
         create_delta_bundle(src, tmp_path / "gap", bundle_id="gap", base_seq=2)
+
+
+def test_atomic_activation_recovery_missing_state_and_legacy_mirror(tmp_path, monkeypatch):
+    import sarchu.bundle as bundle_mod
+
+    src, root = tmp_path / "src.sqlite3", tmp_path / "mirror"
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Original"))
+    create_full_bundle(src, tmp_path / "old", bundle_id="old")
+    install_bundle(tmp_path / "old", root)
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Revised"))
+    create_full_bundle(src, tmp_path / "new", bundle_id="new")
+
+    real_write = bundle_mod._atomic_write_text
+
+    # Interrupting active_state.json leaves "old" completely intact and readable.
+    def fail_state(path, content):
+        if path == root / ACTIVE_STATE_NAME:
+            raise OSError("disk full before commit")
+        return real_write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_mod, "_atomic_write_text", fail_state)
+        with pytest.raises(OSError, match="disk full"):
+            install_bundle(tmp_path / "new", root)
+    selected = active_bundle_db(root)
+    assert (root / POINTER_NAME).read_text("utf-8").strip() == "old"
+    assert int((root / APPLIED_SEQ_NAME).read_text("utf-8")) == 1
+    with database(selected) as db:
+        assert db.execute("SELECT title FROM documents").fetchone()[0] == "Original"
+
+    # Interrupting active_work.txt after active_state.json commits fails closed until repaired.
+    create_full_bundle(src, tmp_path / "new2", bundle_id="new2")
+
+    def fail_work(path, content):
+        if path == root / ACTIVE_WORK_NAME:
+            raise OSError("interrupted work pointer")
+        return real_write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_mod, "_atomic_write_text", fail_work)
+        with pytest.raises(OSError, match="interrupted work pointer"):
+            install_bundle(tmp_path / "new2", root)
+    with pytest.raises(ValueError, match="incomplete-activation"):
+        active_bundle_db(root)
+    repaired = sync_mirror_pointers(root)
+    assert active_bundle_db(root) == repaired
+    assert (root / POINTER_NAME).read_text("utf-8").strip() == "new2"
+    assert (root / ACTIVE_WORK_NAME).read_text("utf-8").strip() == "new2"
+    assert int((root / APPLIED_SEQ_NAME).read_text("utf-8")) == 2
+    with database(repaired) as db:
+        assert db.execute("SELECT title FROM documents").fetchone()[0] == "Revised"
+
+    # Corrupt active_state.json fails closed; missing both state and work pointers with work/ fails closed.
+    state_backup = (root / ACTIVE_STATE_NAME).read_text("utf-8")
+    (root / ACTIVE_STATE_NAME).write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid-active-state"):
+        active_bundle_db(root)
+    (root / ACTIVE_STATE_NAME).unlink()
+    (root / ACTIVE_WORK_NAME).unlink()
+    with pytest.raises(ValueError, match="missing-active-work"):
+        active_bundle_db(root)
+    (root / ACTIVE_STATE_NAME).write_text(state_backup, encoding="utf-8")
+    assert sync_mirror_pointers(root) == repaired
+
+    # A genuinely legacy mirror (no active_state.json, no active_work.txt, no work/, no ledger) stays readable.
+    legacy = tmp_path / "legacy-mirror"
+    rel_dir = legacy / "releases" / "v0"
+    rel_dir.mkdir(parents=True)
+    create_full_bundle(src, tmp_path / "v0-src", bundle_id="v0")
+    for name in (BUNDLE_DB_NAME, MANIFEST_NAME):
+        (rel_dir / name).write_bytes((tmp_path / "v0-src" / name).read_bytes())
+    (legacy / POINTER_NAME).write_text("v0\n", encoding="utf-8")
+    assert active_bundle_db(legacy) == rel_dir / BUNDLE_DB_NAME
