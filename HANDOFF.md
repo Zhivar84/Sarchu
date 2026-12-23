@@ -1,6 +1,34 @@
 <div dir="rtl" lang="fa">
 
-# تحویل Sarchu · رفع پنج شکست بازبینی دوم و تکمیل صف گسترش (`fix/autonomous-integration-2`)
+# تحویل Sarchu · رفع سه شکست بازبینی سوم (`fix/autonomous-integration-3`)
+
+**نقطهٔ ادامه** · شاخهٔ `fix/autonomous-integration-3` بر پایهٔ `fix/autonomous-review-3` در کامیت `283fbe0` ([گزارش بازبینی سوم](AUTONOMOUS_REVIEW-ea83052.md)) ساخته شده است. **هیچ ادغام (`merge`) یا استقراری انجام نشده است** و شاخه‌های `main`، `feat/autonomous-search`، `fix/autonomous-review-1..3` و `fix/autonomous-integration-1..2` دست‌نخورده مانده‌اند. طرح پایگاه روی نسخهٔ **۹** باقی مانده است (بدون نیاز به مهاجرت جدید).
+
+**رفع کامل سه شکست بازبینی سوم (`tests/test_autonomous_review_3.py` · ۴/۴ سبز)** ·
+1. **برداشت اتمی کارهای صف گسترش و بازیابی امن کارهای کهنه (`src/sarchu/expansion.py`، `src/sarchu/__main__.py`)**: تابع `_claim_next_job()` درون یک تراکنش کوتاه `BEGIN IMMEDIATE` (و بسته پیش از فراخوانی شبکه) فقط یک کار `status='pending' AND consented=1` را به‌طور اتمی به `running` تغییر می‌دهد؛ پایان کار نیز با شرط `WHERE id=? AND status='running'` ثبت و `consented=0` می‌شود. به `recover_expansion_jobs()` پارامتر `stale_after_seconds` افزوده شد (و در CLI گزینهٔ `--stale-seconds` با پیش‌فرض `300.0`) تا بازیابی کارهای متوقف‌شده هرگز کار فعال پردازشگر دیگر را دوباره قابل برداشت نکند.
+2. **حفظ نشانگر صفحهٔ بعد پس از ذخیرهٔ نتیجهٔ همان درخواست (`src/sarchu/orchestrator.py`)**: وقتی یک درخواست در حالت `auto` با `has_more_local` خودش سند جدیدی ذخیره می‌کند (`persisted_count > 0`) و هیچ نویسندهٔ مستقلی میان خواندن و نوشتن وارد نشده باشد (`before_gen == pre_persist_gen`)، پنجرهٔ مرتب‌شدهٔ پیش از ذخیره از روی snapshot خواندن SQLite ذخیره و یک نشانگر ادامه‌دار محدود (`_MAX_CURSOR_SNAPSHOTS=256`) مقید به `(post_gen, request_signature, db_identity)` صادر می‌شود (`<post_gen>.<sig>.s.<offset>.<token>`). تمام صفحات محلی با ترتیب دقیق اصلی، بدون حذف و بدون تکرار پیمایش می‌شوند و هر تغییر مستقل بعدی ایندکس (یا تغییر پرسش/فیلتر یا راه‌اندازی مجدد سرور) همچنان بلافاصله `409 StaleCursor` می‌دهد.
+3. **حذف تماس آنلاین تکراری در صفحات محلی و نمایش بخش مکمل در رابط وب (`src/sarchu/orchestrator.py`، `src/sarchu/web/app.js`، `src/sarchu/web/main.css`)**: در مرحلهٔ ۷ ارکستریتور، ادامهٔ نشانگر محلی (`request.cursor is not None and mode != "online"`) دیگر هرگز ارائه‌دهندهٔ بیرونی را دوباره صدا نمی‌زند. در رابط وب، نتایج غیرتکراری داخل `live_items` در بخش مستقل `#live-supplement` («نتایج مکمل آنلاین» با برچسب موقت و پیوند بیرونی) بدون جابه‌جایی یا تکرار صفحات محلی نمایش داده می‌شوند.
+
+**نتایج آزمون‌ها و بازتولید محلی** ·
+- توجه محیطی: در ویندوز پس از راه‌اندازی مجدد سرور، اجرای مستقیم `git bash` داخل sandbox با خطای MSYS2 `0xC0000022` متوقف شد؛ بنابراین دقیقاً همان ۵ دستور داخل `tools/check.sh` مستقیماً با PowerShell روی Python `3.12.15` / SQLite `3.53.1` اجرا شدند:
+  - `uv run --frozen ruff format --check src tools tests`: **۶۴ فایل مطابق قالب‌بندی**
+  - `uv run --frozen ruff check src tools tests`: **All checks passed!**
+  - `uv run --frozen mypy src`: **Success: no issues found in 26 source files**
+  - `uv run --frozen pytest -q`: **۱۳۱/۱۳۱ موفق** (۸۷ پایه + ۸/۸ `test_autonomous_review.py` + ۶/۶ `test_autonomous_review_2.py` + ۴/۴ `test_autonomous_review_3.py` + ۱۰/۱۰ `test_autonomous.py` + ۵/۵ `test_autonomous_integration.py` + ۵/۵ `test_autonomous_integration_2.py` + ۴/۴ `test_autonomous_integration_3.py` + مهاجرت‌های `v7→v8` و `v8→v9`)؛ تنها هشدار قدیمی `StarletteDeprecationWarning` باقی است.
+  - `uv run --frozen python tools/evaluate.py`: **`dev 21 / 21`**، **`test 9 / 9`** (**۳۰/۳۰**)
+- **وضعیت پیکرهٔ دوزبانه (`data/qa/bench/passages.db`)**: روی این محیط محلی موجود نیست و هیچ عدد جدیدی ساخته نشده است. مقادیر مرجع دور سوم ([docs/results/autonomous-review-3.json](docs/results/autonomous-review-3.json)) روی `orchestrate_search` پیش‌فرض: فارسی `3853/4799 (80.29%)`، `Hit@10=87.58%`، `MRR@10=0.8336` و انگلیسی `5088/8474 (60.04%)`، `Hit@10=77.78%`، `MRR@10=0.6673`.
+- **محدودیت‌های باقی‌مانده**: نشانگر snapshot ذخیره‌شده پس از self-persist در حافظهٔ همان پردازش نگه‌داری می‌شود (سقف ۲۵۶ مورد؛ با راه‌اندازی مجدد سرور به‌درستی `409 StaleCursor` می‌دهد تا هیچ سند تکراری/حذف‌شده‌ای نمایش داده نشود)، تضمین ارسال دقیقاً یک‌بار در صورت قطع شبکه وسط تماس بیرونی نیازمند پروتکل idempotency سمت ارائه‌دهنده است، آزمون بصری مرورگر روی `#live-supplement` در این دور اجرا نشده (فقط بررسی API و کد `app.js`)، و همچنین `RSS`/`CPU` لینوکس، TLS `arXiv` در ویندوز، دریافت خودکار `robots.txt` و ایستگاه‌های ۵۰۰k/۱M باز هستند.
+
+**فرمان‌های بازتولید**:
+```bash
+uv sync --frozen
+bash tools/check.sh
+uv run --frozen pytest -q tests/test_autonomous_review_3.py tests/test_autonomous_integration_3.py
+```
+
+---
+
+## سابقهٔ تحویل قبلی (`fix/autonomous-integration-2`)
 
 **نقطهٔ ادامه** · شاخهٔ `fix/autonomous-integration-2` بر پایهٔ `fix/autonomous-review-2` در کامیت `3a5ce08` ([گزارش بازبینی دوم](AUTONOMOUS_REVIEW-b552dad.md)) ساخته شده است. **هیچ ادغام (`merge`) یا استقراری انجام نشده است** و شاخه‌های `main`، `feat/autonomous-search`، `fix/autonomous-review-1`، `fix/autonomous-integration` و `fix/autonomous-review-2` دست‌نخورده مانده‌اند. طرح پایگاه روی نسخهٔ **۹** باقی مانده است (بدون نیاز به مهاجرت تازه).
 
