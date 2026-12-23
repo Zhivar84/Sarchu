@@ -264,6 +264,7 @@ def safe_fetch(
     limits: FetchLimits = FetchLimits(),
     if_none_match: str | None = None,
     if_modified_since: str | None = None,
+    extra_headers: dict[str, str] | None = None,
     redirect_allowed: Callable[[str], bool] | None = None,
     resolver: Resolver = socket.getaddrinfo,
     ip_allowed: IpPredicate = is_public_ip,
@@ -311,6 +312,10 @@ def safe_fetch(
             headers["If-None-Match"] = if_none_match
         if if_modified_since:
             headers["If-Modified-Since"] = if_modified_since
+        if extra_headers:
+            for k, v in extra_headers.items():
+                if k.casefold() not in ("host", "user-agent", "connection", "accept-encoding"):
+                    headers[k] = v
 
         conn: http.client.HTTPConnection
         if scheme == "https":
