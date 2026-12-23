@@ -543,3 +543,78 @@ def test_atomic_activation_recovery_missing_state_and_legacy_mirror(tmp_path, mo
         (rel_dir / name).write_bytes((tmp_path / "v0-src" / name).read_bytes())
     (legacy / POINTER_NAME).write_text("v0\n", encoding="utf-8")
     assert active_bundle_db(legacy) == rel_dir / BUNDLE_DB_NAME
+
+
+def test_repair_rejects_stale_or_unrelated_db_is_idempotent_and_allows_next_delta(
+    tmp_path, monkeypatch
+):
+    import sarchu.bundle as bundle_mod
+
+    src, root = tmp_path / "src.sqlite3", tmp_path / "mirror"
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "First"))
+    create_full_bundle(src, tmp_path / "base", bundle_id="base")
+    work = install_bundle(tmp_path / "base", root)
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Second"))
+    create_delta_bundle(src, tmp_path / "d12", bundle_id="d12", base_seq=1)
+
+    # Simulate interruption right before writing active_state.json after SQLite commit.
+    real_write = bundle_mod._atomic_write_text
+
+    def stop_json(path, content):
+        if path == root / ACTIVE_STATE_NAME:
+            raise OSError("simulated json interruption")
+        return real_write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_mod, "_atomic_write_text", stop_json)
+        with pytest.raises(OSError, match="simulated json interruption"):
+            apply_delta_bundle(work, tmp_path / "d12", expected_base_seq=1)
+
+    # Repeated repair calls converge to seq 2 and stay idempotent.
+    for _ in range(2):
+        repaired = sync_mirror_pointers(root)
+        assert repaired == active_bundle_db(root) == work
+        st = json.loads((root / ACTIVE_STATE_NAME).read_text("utf-8"))
+        assert st["applied_seq"] == 2
+        assert int((root / APPLIED_SEQ_NAME).read_text("utf-8")) == 2
+
+    # Next delta applies cleanly after repair.
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/b", "Next"))
+    create_delta_bundle(src, tmp_path / "d23", bundle_id="d23", base_seq=2)
+    apply_delta_bundle(work, tmp_path / "d23", expected_base_seq=2)
+    st = json.loads((root / ACTIVE_STATE_NAME).read_text("utf-8"))
+    assert st["applied_seq"] == 3
+    assert int((root / APPLIED_SEQ_NAME).read_text("utf-8")) == 3
+
+    # Older backup restored over work DB is refused by both active_bundle_db and sync_mirror_pointers.
+    saved = tmp_path / "work-backup.sqlite3"
+    saved.write_bytes(work.read_bytes())
+    work.write_bytes((tmp_path / "base" / BUNDLE_DB_NAME).read_bytes())
+    with pytest.raises(ValueError, match="active-db-stale"):
+        active_bundle_db(root)
+    with pytest.raises(ValueError, match="active-db-stale"):
+        sync_mirror_pointers(root)
+    # active_state.json must NEVER be lowered to bless the older DB.
+    assert json.loads((root / ACTIVE_STATE_NAME).read_text("utf-8"))["applied_seq"] == 3
+
+    # Unrelated DB from another stream (even with matching seq=3) is refused on repair too.
+    other = tmp_path / "other.sqlite3"
+    with database(other, write=True) as db:
+        ingest(db, _doc("https://other.example/1", "O1"))
+        ingest(db, _doc("https://other.example/2", "O2"))
+        ingest(db, _doc("https://other.example/3", "O3"))
+    create_full_bundle(other, tmp_path / "other-full", bundle_id="other-full")
+    work.write_bytes((tmp_path / "other-full" / BUNDLE_DB_NAME).read_bytes())
+    with pytest.raises(ValueError, match="active-stream-mismatch"):
+        active_bundle_db(root)
+    with pytest.raises(ValueError, match="active-stream-mismatch"):
+        sync_mirror_pointers(root)
+
+    # Restoring the genuine matching backup recovers cleanly.
+    work.write_bytes(saved.read_bytes())
+    assert sync_mirror_pointers(root) == work
+    assert active_bundle_db(root) == work

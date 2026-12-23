@@ -310,7 +310,27 @@ def _read_active_state(install_root: Path) -> dict | None:
         raise ValueError("invalid-active-state")
     _validate_bundle_id(bundle_id, "invalid-active-state")
     _validate_bundle_id(work_slot, "invalid-active-state")
+    stream_id = data.get("stream_id")
+    if stream_id is not None and (not isinstance(stream_id, str) or not stream_id):
+        raise ValueError("invalid-active-state")
+    applied_seq = data.get("applied_seq")
+    if applied_seq is not None and (
+        isinstance(applied_seq, bool) or not isinstance(applied_seq, int) or applied_seq < 0
+    ):
+        raise ValueError("invalid-active-state")
     return data
+
+
+def _check_active_db_matches_state(work_db: Path, state: dict) -> tuple[str, int]:
+    """Verify the working DB matches stream_id and has not regressed behind active_state.json."""
+    db_stream, db_seq = _db_sync_state(work_db)
+    expected_stream = state.get("stream_id")
+    if expected_stream is not None and db_stream != expected_stream:
+        raise ValueError("active-stream-mismatch")
+    expected_seq = state.get("applied_seq")
+    if expected_seq is not None and db_seq < expected_seq:
+        raise ValueError("active-db-stale")
+    return db_stream, db_seq
 
 
 def _resolve_work_db(install_root: Path, slot: str) -> Path:
@@ -351,14 +371,24 @@ def _activate_release(
 
 
 def sync_mirror_pointers(install_root: Path) -> Path:
-    """Rebuild compatibility pointer files from authoritative active_state.json after a crash."""
+    """Align active_state.json (forward-only) and compatibility pointers with the working DB."""
     state = _read_active_state(install_root)
     if state is None:
         raise ValueError("missing-active-state")
     work_slot = str(state["work_slot"])
     bundle_id = str(state["bundle_id"])
     work_db = _resolve_work_db(install_root, work_slot)
-    _, db_seq = _db_sync_state(work_db)
+    db_stream, db_seq = _check_active_db_matches_state(work_db, state)
+    # Advance active_state.json only when the same stream committed a delta before JSON write.
+    if state.get("stream_id") != db_stream or state.get("applied_seq") != db_seq:
+        updated = dict(state)
+        updated["stream_id"] = db_stream
+        updated["applied_seq"] = db_seq
+        updated["updated_at"] = _utc_now()
+        _atomic_write_text(
+            install_root / ACTIVE_STATE_NAME,
+            json.dumps(updated, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        )
     _atomic_write_text(install_root / ACTIVE_WORK_NAME, f"{work_slot}\n")
     _atomic_write_text(install_root / POINTER_NAME, f"{bundle_id}\n")
     _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{db_seq}\n")
@@ -887,7 +917,9 @@ def active_bundle_db(install_root: Path) -> Path:
                 raise ValueError("incomplete-activation")
             if work_pointer.read_text(encoding="utf-8").strip() != work_slot:
                 raise ValueError("incomplete-activation")
-        return _resolve_work_db(install_root, work_slot)
+        work_db = _resolve_work_db(install_root, work_slot)
+        _check_active_db_matches_state(work_db, state)
+        return work_db
 
     pointer = install_root / POINTER_NAME
     if not pointer.is_file():
@@ -1153,14 +1185,17 @@ def apply_delta_bundle(
             _write_tombstone_ledger(
                 mirror_root, _merge_tombstones(existing_ledger, applied_deletes)
             )
-        if active_bundle_db(mirror_root).resolve() == target_db.resolve():
-            state = _read_active_state(mirror_root)
-            if state is not None and state["work_slot"] == target_db.parent.name:
+        state = _read_active_state(mirror_root)
+        if state is not None and state["work_slot"] == target_db.parent.name:
+            if state.get("stream_id") in (None, db_stream_id):
+                state["stream_id"] = db_stream_id
                 state["applied_seq"] = manifest["target_seq"]
                 state["updated_at"] = _utc_now()
                 _atomic_write_text(
                     mirror_root / ACTIVE_STATE_NAME,
                     json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
                 )
+            _atomic_write_text(mirror_root / APPLIED_SEQ_NAME, f"{manifest['target_seq']}\n")
+        elif active_bundle_db(mirror_root).resolve() == target_db.resolve():
             _atomic_write_text(mirror_root / APPLIED_SEQ_NAME, f"{manifest['target_seq']}\n")
     return stats
