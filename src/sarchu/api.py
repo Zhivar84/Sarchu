@@ -45,6 +45,7 @@ class OrchestrateRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=20)
     allow_partial: bool = True
     consent: bool = False
+    queue_gap: bool = False
     apply_rerank: bool = False
     cursor: str | None = Field(default=None, max_length=96)
 
@@ -168,6 +169,7 @@ def create_app(
                 if online_allowed
                 else [],
                 "online_persist_index": bool(online_allowed and resolved_online.persist_index),
+                "record_gaps_available": bool(online_allowed and resolved_online.allow_record_gaps),
             }
 
         return read(browse)
@@ -224,6 +226,8 @@ def create_app(
                     if (online_allowed and resolved_online.persist_index)
                     else None,
                     resource_profile=active_profile,
+                    record_gaps=bool(online_allowed and resolved_online.allow_record_gaps),
+                    queue_gap_consent=bool(request.queue_gap),
                     apply_rerank=request.apply_rerank,
                     runner=runner,
                 )
@@ -261,6 +265,8 @@ def create_app(
                         if (online_allowed and resolved_online.persist_index)
                         else None,
                         resource_profile=active_profile,
+                        record_gaps=bool(online_allowed and resolved_online.allow_record_gaps),
+                        queue_gap_consent=bool(request.queue_gap),
                         apply_rerank=request.apply_rerank,
                         runner=runner,
                     ):

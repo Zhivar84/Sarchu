@@ -8,7 +8,7 @@ const typeLabels = {article:"مقاله",book:"کتاب",paper:"مقالهٔ پ�
 const label = (map, key) => Object.hasOwn(map,key) ? map[key] : key;
 const modal = $("#reader");
 const historyStack = [];
-let state = null, pending = 0, pageCursor = null, readerStack = [], reading = 0, onlineAvailable = false;
+let state = null, pending = 0, pageCursor = null, readerStack = [], reading = 0, onlineAvailable = false, recordGapsAvailable = false;
 
 function element(tag,text,cls) {
   const el=document.createElement(tag);
@@ -46,10 +46,14 @@ async function browse() {
   try {
     const data=await request("/v1/explore");
     onlineAvailable=Boolean(data.online_available);
-    const consentEl=$("#consent");
+    recordGapsAvailable=Boolean(data.record_gaps_available);
+    const consentEl=$("#consent"), gapEl=$("#queue-gap");
     consentEl.disabled=!onlineAvailable;
     consentEl.checked=false;
+    gapEl.disabled=!recordGapsAvailable;
+    gapEl.checked=false;
     if(!onlineAvailable) consentEl.parentElement.title="سرویس بیرونی توسط مدیر سرور فعال نشده است.";
+    if(!recordGapsAvailable) gapEl.parentElement.title="ثبت موضوع در صف توسط مدیر سرور فعال نشده است.";
     $("#status").textContent=fa(data.count)+" سند محلی"+(onlineAvailable?" · آنلاین آماده":"");
     $("#status").classList.add("ready");
     for(const kind of data.kinds) $("#kind").add(new Option(label(typeLabels,kind),kind));
@@ -67,7 +71,7 @@ async function browse() {
 }
 function start(query,topic=null) {
   if(modal.open) modal.close();
-  navigate({query,topic,language:$("#lang").value,kind:$("#kind").value,offline:$("#offline").checked,mode:$("#mode").value,consent:$("#consent").checked,cursor:null});
+  navigate({query,topic,language:$("#lang").value,kind:$("#kind").value,offline:$("#offline").checked,mode:$("#mode").value,consent:$("#consent").checked,queueGap:$("#queue-gap").checked,cursor:null});
 }
 function card(doc) {
   const hit=element("div",undefined,"hit");
@@ -94,7 +98,12 @@ function renderResult(data,op) {
   pageCursor=data.next_cursor;
   report.replaceChildren(element("span",state.topic?"موضوع ":"نتایج برای "),mixed("bdi",state.topic||state.query),element("span"," · "+fa(data.timing_ms.total)+" میلی‌ثانیه"));
   if(data.phase==="local" && state.mode==="auto" && state.consent && onlineAvailable){
-    report.append(element("span"," · بررسی تکمیل آنلاین…"));
+    const st=element("span"," · بررسی تکمیل آنلاین…");
+    st.id="stream-pending";
+    report.append(st);
+  }
+  if(data.gap_queued){
+    report.append(element("p","این موضوع با مجوز شما برای تکمیل بعدی آرشیو در صف ثبت شد."));
   }
   if(data.degraded && data.degraded.length){
     const notes={"online-disabled":"سرویس بیرونی توسط مدیر سرور غیرفعال است.","consent-required":"برای جست‌وجوی بیرونی، تیک رضایت لازم است.","no-providers-configured":"ارائه‌دهندهٔ آنلاینی پیکربندی نشده است."};
@@ -132,32 +141,39 @@ async function streamOrchestrate(body,op) {
   const reader=response.body.getReader();
   const decoder=new TextDecoder();
   let buf="";
-  while(true){
-    const {value,done}=await reader.read();
-    if(done) break;
-    buf+=decoder.decode(value,{stream:true});
-    const parts=buf.split("\n\n");
-    buf=parts.pop()||"";
-    for(const block of parts){
-      if(op!==pending) return;
-      const lines=block.split("\n");
-      let ev="message",payload="";
-      for(const ln of lines){
-        if(ln.startsWith("event:")) ev=ln.slice(6).trim();
-        else if(ln.startsWith("data:")) payload+=ln.slice(5).trim();
+  try {
+    while(true){
+      const {value,done}=await reader.read();
+      if(done) break;
+      buf+=decoder.decode(value,{stream:true});
+      const parts=buf.split("\n\n");
+      buf=parts.pop()||"";
+      for(const block of parts){
+        if(op!==pending) return;
+        const lines=block.split("\n");
+        let ev="message",payload="";
+        for(const ln of lines){
+          if(ln.startsWith("event:")) ev=ln.slice(6).trim();
+          else if(ln.startsWith("data:")) payload+=ln.slice(5).trim();
+        }
+        if(!payload) continue;
+        if(ev==="error") throw new Error("stream-error");
+        renderResult(JSON.parse(payload),op);
       }
-      if(!payload) continue;
-      if(ev==="error") throw new Error("stream-error");
-      renderResult(JSON.parse(payload),op);
+    }
+  } finally {
+    if(op===pending){
+      const st=$("#stream-pending");
+      if(st) st.remove();
     }
   }
 }
 async function navigate(next,save=true) {
   if(state && save) historyStack.push(state);
-  state={mode:"local",consent:false,...next};
+  state={mode:"local",consent:false,queueGap:false,...next};
   const op=++pending;
   const body={
-    query:state.query, mode:state.mode, consent:Boolean(state.consent),
+    query:state.query, mode:state.mode, consent:Boolean(state.consent), queue_gap:Boolean(state.queueGap),
     allow_partial:!state.strict, languages:state.language?[state.language]:[],
     filters:{topic:state.topic,type:state.kind||null,available_offline:state.offline},
     cursor:state.cursor
@@ -167,6 +183,7 @@ async function navigate(next,save=true) {
   $("#offline").checked=state.offline;
   $("#mode").value=state.mode;
   $("#consent").checked=Boolean(state.consent);
+  $("#queue-gap").checked=Boolean(state.queueGap);
   $("#q").value=state.query;
   $("#q").placeholder=state.topic?"جست‌وجوی جدید…":"نام، موضوع یا عنوان مقاله…";
   document.body.classList.add("searching");
@@ -247,14 +264,14 @@ async function read(id,remember=true) {
   }
 }
 $("#search").onsubmit=e=>{e.preventDefault();const query=$("#q").value.trim();if(query)start(query)};
-for(const filter of ["#mode","#lang","#kind","#offline","#consent"]) $(filter).onchange=()=>{if(state)start(state.query,state.topic)};
+for(const filter of ["#mode","#lang","#kind","#offline","#consent","#queue-gap"]) $(filter).onchange=()=>{if(state)start(state.query,state.topic)};
 $("#back").onclick=()=>{
   if(historyStack.length) return navigate(historyStack.pop(),false);
   ++pending;state=null;
   document.body.classList.remove("searching");
   $("#results").hidden=true;
   $("#q").value="";$("#q").placeholder="نام، موضوع یا عنوان مقاله…";
-  $("#mode").value="local";$("#lang").value="";$("#kind").value="";$("#offline").checked=false;$("#consent").checked=false;
+  $("#mode").value="local";$("#lang").value="";$("#kind").value="";$("#offline").checked=false;$("#consent").checked=false;$("#queue-gap").checked=false;
   $("#q").focus();
 };
 $("#previous").onclick=()=>{readerStack.pop();read(readerStack.at(-1),false)};
@@ -264,7 +281,9 @@ $("#help").onclick=()=>{
   const panel=openPanel();
   panel.append(heading("راهنمای جست‌وجو"));
   for(const text of [
-    "جست‌وجو فقط بین سندهای ذخیره‌شده انجام می‌شود. در زمان قطع اینترنت باید به میزبان آرشیو دسترسی داشته باشی.",
+    "حالت پیش‌فرض «فقط محلی» است و هیچ عبارتی را از سرور خارج نمی‌کند. برای حالت‌های خودکار، آنلاین و ترکیبی هم فعال‌سازی مدیر سرور و هم تیک رضایت همین جست‌وجو لازم است.",
+    "ثبت موضوع‌های ناکافی برای تکمیل بعدی آرشیو (expand) مجوز جداگانه دارد و تنها با فعال‌سازی مدیر سرور و انتخاب تیک «ثبت موضوع برای تکمیل بعدی» در حالت غیرمحلی انجام می‌شود.",
+    "فیلتر «متن ذخیره‌شده» فقط سندهایی را برمی‌گرداند که متنشان واقعاً در آرشیو محلی ذخیره شده است. نتایج صرفاً آنلاین برچسب «آنلاین» دارند و در صورت داشتن مجوز ذخیره هرگز متن کامل قبلی آرشیو را بازنویسی نمی‌کنند.",
     "آخر پرسش علامت سؤال بگذار. اگر همهٔ واژه‌ها با هم پیدا نشدند، نتایج نزدیک را با برچسب جدا می‌بینی.",
     "برای عبارت دقیق از گیومه استفاده کن، مثلاً «مریم میرزاخانی». نام‌های معادل ثبت‌شده می‌توانند نتیجه را به زبان دیگری هم پیدا کنند.",
     "برای دیدن چکیده یا متن موجود، عنوان هر نتیجه را انتخاب کن. سندهای هم‌موضوع برچسب مشترک دارند. این برچسب به‌تنهایی دلیل همکاری دو نفر نیست.",

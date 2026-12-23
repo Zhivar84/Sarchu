@@ -51,6 +51,11 @@ def main():
     orch.add_argument("--rerank", action="store_true")
     orch.add_argument("--limit", type=int, default=10)
     orch.add_argument("--consent", action="store_true")
+    orch.add_argument(
+        "--queue-gap",
+        action="store_true",
+        help="Explicit opt-in to queue insufficient non-local topic for later expand",
+    )
 
     sources_cmd = commands.add_parser("sources")
     src_sub = sources_cmd.add_subparsers(dest="src_action", required=True)
@@ -168,6 +173,8 @@ def main():
                     persist_storable_to=args.db
                     if (online_ok and online_cfg.persist_index)
                     else None,
+                    record_gaps=bool(online_ok and online_cfg.allow_record_gaps),
+                    queue_gap_consent=bool(args.queue_gap),
                     apply_rerank=args.rerank,
                 )
                 print(json.dumps(result, ensure_ascii=False, indent=2))
