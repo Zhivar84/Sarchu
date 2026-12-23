@@ -577,6 +577,9 @@ def _sanitize_snapshot(db_path: Path, *, reset_outbox_seq: bool = False) -> None
             snap.execute("DELETE FROM crawl_validators")
             snap.execute("DELETE FROM crawl_usage")
             snap.execute("DELETE FROM outbox")
+            snap.execute("DELETE FROM expansion_jobs")
+            snap.execute("DELETE FROM provider_cache")
+            snap.execute("DELETE FROM provider_health")
             if (
                 reset_outbox_seq
                 and snap.execute(

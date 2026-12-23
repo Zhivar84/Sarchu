@@ -88,7 +88,20 @@ def test_sample(tmp_path):
 
 
 def _drop_later_tables(db, *, include_queue: bool = True):
-    names = ["sync_state", "edges", "entity_aliases", "entities", "outbox", "crawl_validators"]
+    names = [
+        "document_links",
+        "document_meta",
+        "provider_health",
+        "provider_cache",
+        "expansion_jobs",
+        "discovered_sources",
+        "sync_state",
+        "edges",
+        "entity_aliases",
+        "entities",
+        "outbox",
+        "crawl_validators",
+    ]
     if include_queue:
         names.append("crawl_queue")
     for name in names:
@@ -255,7 +268,18 @@ def test_migration_v5_to_v6(tmp_path):
         ingest(db, data(DOC))
         gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
         with db:
-            for name in ("sync_state", "edges", "entity_aliases", "entities"):
+            for name in (
+                "document_links",
+                "document_meta",
+                "provider_health",
+                "provider_cache",
+                "expansion_jobs",
+                "discovered_sources",
+                "sync_state",
+                "edges",
+                "entity_aliases",
+                "entities",
+            ):
                 db.execute(f"DROP TABLE {name}")
             db.execute("PRAGMA user_version=5")
     with pytest.raises(ValueError), database(path):
@@ -274,7 +298,16 @@ def test_migration_v6_to_v7(tmp_path):
         max_outbox = db.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0]
         assert max_outbox >= 1
         with db:
-            db.execute("DROP TABLE sync_state")
+            for name in (
+                "document_links",
+                "document_meta",
+                "provider_health",
+                "provider_cache",
+                "expansion_jobs",
+                "discovered_sources",
+                "sync_state",
+            ):
+                db.execute(f"DROP TABLE {name}")
             db.execute("PRAGMA user_version=6")
     with pytest.raises(ValueError), database(path):
         pass
@@ -285,3 +318,35 @@ def test_migration_v6_to_v7(tmp_path):
             "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
         ).fetchone()
         assert row["stream_id"] and row["applied_seq"] == max_outbox
+
+
+def test_migration_v7_to_v8(tmp_path):
+    path = tmp_path / "v7.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        with db:
+            for name in (
+                "document_links",
+                "document_meta",
+                "provider_health",
+                "provider_cache",
+                "expansion_jobs",
+                "discovered_sources",
+            ):
+                db.execute(f"DROP TABLE {name}")
+            db.execute("PRAGMA user_version=7")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        for name in (
+            "discovered_sources",
+            "expansion_jobs",
+            "provider_cache",
+            "provider_health",
+            "document_meta",
+            "document_links",
+        ):
+            assert db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] == 0

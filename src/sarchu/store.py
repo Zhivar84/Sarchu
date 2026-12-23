@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 7
+SCHEMA = 8
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -139,6 +139,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 6
         if write and version == 6:
             migrate_v6(db)
+            version = 7
+        if write and version == 7:
+            migrate_v7(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -189,6 +192,12 @@ def migrate_v1(db: sqlite3.Connection):
         "entity_aliases",
         "edges",
         "sync_state",
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -238,6 +247,12 @@ def migrate_v2(db: sqlite3.Connection) -> None:
         "entity_aliases",
         "edges",
         "sync_state",
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
@@ -304,6 +319,12 @@ def migrate_v3(db: sqlite3.Connection) -> None:
         "entity_aliases",
         "edges",
         "sync_state",
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -356,6 +377,12 @@ def migrate_v4(db: sqlite3.Connection) -> None:
         "entity_aliases",
         "edges",
         "sync_state",
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -415,6 +442,12 @@ def migrate_v5(db: sqlite3.Connection) -> None:
         "entity_aliases",
         "edges",
         "sync_state",
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
     }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
@@ -470,7 +503,15 @@ def migrate_v6(db: sqlite3.Connection) -> None:
         "edges",
     }
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-    if not expected.issubset(tables) or "sync_state" in tables:
+    if not expected.issubset(tables) or {
+        "sync_state",
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
+    }.intersection(tables):
         raise ValueError("Unrelated database")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -486,6 +527,97 @@ def migrate_v6(db: sqlite3.Connection) -> None:
             (uuid.uuid4().hex, max_outbox),
         )
         db.execute("PRAGMA user_version=7")
+
+
+def migrate_v7(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding autonomous source registry, expansion, provider cache/health and metadata."""
+    expected = {
+        "documents",
+        "search_rows",
+        "topics",
+        "fts",
+        "tombstones",
+        "state",
+        "sources",
+        "revisions",
+        "crawl_state",
+        "crawl_usage",
+        "crawl_queue",
+        "crawl_validators",
+        "outbox",
+        "entities",
+        "entity_aliases",
+        "edges",
+        "sync_state",
+    }
+    v8_tables = {
+        "discovered_sources",
+        "expansion_jobs",
+        "provider_cache",
+        "provider_health",
+        "document_meta",
+        "document_links",
+    }
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if not expected.issubset(tables) or v8_tables.intersection(tables):
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE discovered_sources(
+                      origin TEXT PRIMARY KEY,
+                      domain_category TEXT NOT NULL DEFAULT 'general',
+                      lang TEXT NOT NULL DEFAULT 'und',
+                      status TEXT NOT NULL DEFAULT 'unverified'
+                        CHECK(status IN ('unverified','approved','denied')),
+                      license_hint TEXT NOT NULL DEFAULT '',
+                      discovered_from TEXT NOT NULL DEFAULT '',
+                      discovered_at TEXT NOT NULL,
+                      notes TEXT NOT NULL DEFAULT '')""")
+        db.execute("""CREATE TABLE expansion_jobs(
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      topic_key TEXT NOT NULL UNIQUE,
+                      lang TEXT NOT NULL DEFAULT 'und',
+                      deficit_count INTEGER NOT NULL DEFAULT 1 CHECK(deficit_count >= 1),
+                      status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending','running','done','paused','failed')),
+                      last_reason TEXT NOT NULL DEFAULT '',
+                      created_at TEXT NOT NULL,
+                      updated_at TEXT NOT NULL)""")
+        db.execute(
+            "CREATE INDEX expansion_jobs_status ON expansion_jobs(status, deficit_count DESC)"
+        )
+        db.execute("""CREATE TABLE provider_cache(
+                      cache_key TEXT PRIMARY KEY,
+                      provider_id TEXT NOT NULL,
+                      payload TEXT NOT NULL,
+                      expires_at REAL NOT NULL,
+                      created_at REAL NOT NULL)""")
+        db.execute("CREATE INDEX provider_cache_exp ON provider_cache(expires_at)")
+        db.execute("""CREATE TABLE provider_health(
+                      provider_id TEXT PRIMARY KEY,
+                      day TEXT NOT NULL,
+                      calls_used INTEGER NOT NULL DEFAULT 0 CHECK(calls_used >= 0),
+                      cost_cents_used INTEGER NOT NULL DEFAULT 0 CHECK(cost_cents_used >= 0),
+                      consecutive_failures INTEGER NOT NULL DEFAULT 0
+                        CHECK(consecutive_failures >= 0),
+                      circuit_open_until REAL NOT NULL DEFAULT 0.0,
+                      last_success_at REAL,
+                      last_error TEXT NOT NULL DEFAULT '',
+                      last_status TEXT NOT NULL DEFAULT 'unknown')""")
+        db.execute("""CREATE TABLE document_meta(
+                      doc_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                      author TEXT,
+                      source_name TEXT,
+                      updated_at TEXT,
+                      quality_score REAL NOT NULL DEFAULT 0.0,
+                      next_refresh_at REAL,
+                      entity_refs TEXT NOT NULL DEFAULT '[]')""")
+        db.execute("""CREATE TABLE document_links(
+                      src_doc INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                      dst_url TEXT NOT NULL,
+                      PRIMARY KEY (src_doc, dst_url)) WITHOUT ROWID""")
+        db.execute("CREATE INDEX document_links_dst ON document_links(dst_url)")
+        db.execute("PRAGMA user_version=8")
 
 
 def upsert(db: sqlite3.Connection, d: Document) -> str:
@@ -681,4 +813,16 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
             or not db.execute("SELECT 1 FROM sync_state WHERE singleton=1").fetchone()
         ):
             raise ValueError("Missing sync state")
+        for tbl in (
+            "discovered_sources",
+            "expansion_jobs",
+            "provider_cache",
+            "provider_health",
+            "document_meta",
+            "document_links",
+        ):
+            if not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (tbl,)
+            ).fetchone():
+                raise ValueError(f"Missing {tbl}")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")
