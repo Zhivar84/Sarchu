@@ -1,0 +1,92 @@
+{
+  "note": "Synthetic benchmark only (fixed single-target suite); not human-judged qrels or open-web quality.",
+  "stations": [
+    {
+      "dataset_kind": "synthetic",
+      "documents": 10000,
+      "content_levels": {
+        "metadata": 6000,
+        "abstract": 3000,
+        "full_text": 1000
+      },
+      "build_seconds": 2.952,
+      "docs_per_second": 3387.5,
+      "db_bytes": 8900608,
+      "bytes_per_doc": 890.1,
+      "rss_mib": null,
+      "rss_note": "process RSS unavailable via /proc or resource module on this OS",
+      "cpu_load_1m": null,
+      "queries_executed": 18,
+      "latency_ms": {
+        "p50": 0.932,
+        "p95": 6.948,
+        "p99": 6.948
+      },
+      "metrics": {
+        "hit_at_10": 0.8,
+        "mrr_at_10": 0.8,
+        "ndcg_at_10": 0.8,
+        "recall_at_10": 0.8,
+        "no_result_rate": 0.3333
+      }
+    },
+    {
+      "dataset_kind": "synthetic",
+      "documents": 50000,
+      "content_levels": {
+        "metadata": 30000,
+        "abstract": 15000,
+        "full_text": 5000
+      },
+      "build_seconds": 15.748,
+      "docs_per_second": 3175.0,
+      "db_bytes": 43724800,
+      "bytes_per_doc": 874.5,
+      "rss_mib": null,
+      "rss_note": "process RSS unavailable via /proc or resource module on this OS",
+      "cpu_load_1m": null,
+      "queries_executed": 18,
+      "latency_ms": {
+        "p50": 1.714,
+        "p95": 44.986,
+        "p99": 44.986
+      },
+      "metrics": {
+        "hit_at_10": 0.8,
+        "mrr_at_10": 0.8,
+        "ndcg_at_10": 0.8,
+        "recall_at_10": 0.8,
+        "no_result_rate": 0.3333
+      }
+    },
+    {
+      "dataset_kind": "synthetic",
+      "documents": 100000,
+      "content_levels": {
+        "metadata": 60000,
+        "abstract": 30000,
+        "full_text": 10000
+      },
+      "build_seconds": 31.779,
+      "docs_per_second": 3146.7,
+      "db_bytes": 87433216,
+      "bytes_per_doc": 874.3,
+      "rss_mib": null,
+      "rss_note": "process RSS unavailable via /proc or resource module on this OS",
+      "cpu_load_1m": null,
+      "queries_executed": 18,
+      "latency_ms": {
+        "p50": 1.733,
+        "p95": 75.172,
+        "p99": 75.172
+      },
+      "metrics": {
+        "hit_at_10": 0.8,
+        "mrr_at_10": 0.8,
+        "ndcg_at_10": 0.8,
+        "recall_at_10": 0.8,
+        "no_result_rate": 0.3333
+      }
+    }
+  ]
+}
