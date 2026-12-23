@@ -308,13 +308,23 @@ def test_e2e_api_stream_persist_and_offline_restart_plus_non_storable_isolation(
         )
         assert filtered.status_code == 200 and filtered.json()["items"] == []
         # POST SSE stream carries private query in body (not URL), emits local then supplement.
+        # available_offline=True must exclude live-only items that are not yet stored locally.
+        live_off = client.post(
+            "/v1/search/orchestrate",
+            json={
+                "query": "quantum magnet",
+                "mode": "online",
+                "consent": True,
+                "filters": {"available_offline": True},
+            },
+        )
+        assert live_off.status_code == 200 and live_off.json()["items"] == []
         stream = client.post(
             "/v1/search/stream",
             json={
                 "query": "quantum magnet",
                 "mode": "auto",
                 "consent": True,
-                "filters": {"available_offline": True},
             },
         )
         assert stream.status_code == 200
