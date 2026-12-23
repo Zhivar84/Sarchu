@@ -350,3 +350,44 @@ def test_migration_v7_to_v8(tmp_path):
             "document_links",
         ):
             assert db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] == 0
+        cols = {r[1] for r in db.execute("PRAGMA table_info(expansion_jobs)")}
+        assert "consented" in cols
+
+
+def test_migration_v8_to_v9_defaults_existing_jobs_unconsented(tmp_path):
+    path = tmp_path / "v8.db"
+    with database(path, write=True) as db:
+        ingest(db, data(DOC))
+        gen_before = db.execute("SELECT generation FROM state").fetchone()[0]
+        with db:
+            db.execute("DROP TABLE expansion_jobs")
+            db.execute(
+                """CREATE TABLE expansion_jobs(
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     topic_key TEXT NOT NULL UNIQUE,
+                     lang TEXT NOT NULL DEFAULT 'und',
+                     deficit_count INTEGER NOT NULL DEFAULT 1 CHECK(deficit_count >= 1),
+                     status TEXT NOT NULL DEFAULT 'pending'
+                       CHECK(status IN ('pending','running','done','paused','failed')),
+                     last_reason TEXT NOT NULL DEFAULT '',
+                     created_at TEXT NOT NULL,
+                     updated_at TEXT NOT NULL
+                   )"""
+            )
+            db.execute(
+                "CREATE INDEX expansion_jobs_status ON expansion_jobs(status, deficit_count DESC)"
+            )
+            db.execute(
+                "INSERT INTO expansion_jobs(topic_key, lang, status, created_at, updated_at) "
+                "VALUES('legacy topic', 'en', 'pending', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+            )
+            db.execute("PRAGMA user_version=8")
+    with pytest.raises(ValueError), database(path):
+        pass
+    with database(path, write=True) as db:
+        verify(db)
+        assert db.execute("SELECT generation FROM state").fetchone()[0] == gen_before
+        row = db.execute(
+            "SELECT topic_key, consented FROM expansion_jobs WHERE topic_key='legacy topic'"
+        ).fetchone()
+        assert row is not None and row["consented"] == 0

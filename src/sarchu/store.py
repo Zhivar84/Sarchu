@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from .text import normalize
 
-SCHEMA = 8
+SCHEMA = 9
 MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
@@ -142,6 +142,9 @@ def database(path: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]
             version = 7
         if write and version == 7:
             migrate_v7(db)
+            version = 8
+        if write and version == 8:
+            migrate_v8(db)
             version = SCHEMA
         if (
             version != SCHEMA
@@ -620,6 +623,23 @@ def migrate_v7(db: sqlite3.Connection) -> None:
         db.execute("PRAGMA user_version=8")
 
 
+def migrate_v8(db: sqlite3.Connection) -> None:
+    """Atomic upgrade adding per-job explicit consent flag; legacy rows default to 0."""
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    if "expansion_jobs" not in tables:
+        raise ValueError("Unrelated database")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(expansion_jobs)")}
+    if "consented" in cols:
+        raise ValueError("Unrelated database")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute(
+            "ALTER TABLE expansion_jobs ADD COLUMN consented INTEGER NOT NULL DEFAULT 0 "
+            "CHECK(consented IN (0,1))"
+        )
+        db.execute("PRAGMA user_version=9")
+
+
 def upsert(db: sqlite3.Connection, d: Document) -> str:
     if db.execute("SELECT 1 FROM tombstones WHERE url=?", (d.url,)).fetchone():
         return "blocked"
@@ -825,4 +845,7 @@ def verify(db: sqlite3.Connection, rebuild: bool = False) -> None:
                 "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (tbl,)
             ).fetchone():
                 raise ValueError(f"Missing {tbl}")
+        exp_cols = {r[1] for r in db.execute("PRAGMA table_info(expansion_jobs)")}
+        if "consented" not in exp_cols:
+            raise ValueError("Missing expansion consent column")
         db.execute("INSERT INTO fts(fts,rank) VALUES('integrity-check',1)")
