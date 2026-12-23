@@ -1,0 +1,98 @@
+{
+  "kind": "live-provider-smoke",
+  "requests_per_provider": 1,
+  "note": "Single polite smoke query per free open API; no bulk crawling, no paid keys.",
+  "results": [
+    {
+      "provider": "wikipedia_en",
+      "query": "hyperbolic geometry",
+      "ok": true,
+      "latency_ms": 1004.2,
+      "count": 3,
+      "sample_title": "Hyperbolic geometry",
+      "sample_url": "https://en.wikipedia.org/wiki/Hyperbolic_geometry",
+      "sample_license": "CC-BY-SA-4.0",
+      "sample_content_level": "abstract",
+      "storable": true
+    },
+    {
+      "provider": "wikipedia_fa",
+      "query": "مریم میرزاخانی",
+      "ok": true,
+      "latency_ms": 1137.2,
+      "count": 3,
+      "sample_title": "مریم میرزاخانی",
+      "sample_url": "https://fa.wikipedia.org/wiki/مریم_میرزاخانی",
+      "sample_license": "CC-BY-SA-4.0",
+      "sample_content_level": "abstract",
+      "storable": true
+    },
+    {
+      "provider": "wikidata",
+      "query": "Maryam Mirzakhani",
+      "ok": true,
+      "latency_ms": 963.0,
+      "count": 3,
+      "sample_title": "Maryam Mirzakhani",
+      "sample_url": "http://www.wikidata.org/entity/Q1771279",
+      "sample_license": "CC0-1.0",
+      "sample_content_level": "abstract",
+      "storable": true
+    },
+    {
+      "provider": "openalex",
+      "query": "hyperbolic geometry",
+      "ok": true,
+      "latency_ms": 2591.2,
+      "count": 3,
+      "sample_title": "Hyperbolic Geometry",
+      "sample_url": "https://openalex.org/W4411679512",
+      "sample_license": "CC0-1.0",
+      "sample_content_level": "abstract",
+      "storable": true
+    },
+    {
+      "provider": "crossref",
+      "query": "hyperbolic geometry",
+      "ok": true,
+      "latency_ms": 8571.7,
+      "count": 3,
+      "sample_title": "Relativistic Mass Meets Hyperbolic Geometry",
+      "sample_url": "https://doi.org/10.1201/b17858-9",
+      "sample_license": "crossref-metadata",
+      "sample_content_level": "metadata",
+      "storable": true
+    },
+    {
+      "provider": "arxiv",
+      "query": "hyperbolic geometry",
+      "ok": false,
+      "latency_ms": 397.9,
+      "error": "FetchError: transport-error (SSLCertVerificationError: unable to get local issuer certificate; TLS verification kept enabled)"
+    },
+    {
+      "provider": "europepmc",
+      "query": "information retrieval",
+      "ok": true,
+      "latency_ms": 2823.3,
+      "count": 3,
+      "sample_title": "The renaissance of information retrieval and the limitations of artificial intelligence.",
+      "sample_url": "https://doi.org/10.1186/s12911-026-03858-7",
+      "sample_license": "open-metadata",
+      "sample_content_level": "abstract",
+      "storable": true
+    },
+    {
+      "provider": "pubmed",
+      "query": "information retrieval",
+      "ok": true,
+      "latency_ms": 1590.9,
+      "count": 3,
+      "sample_title": "Em-dash frequency in medRxiv preprints at the dawn of the large language model era: a preregistered cross-sectional study.",
+      "sample_url": "https://pubmed.ncbi.nlm.nih.gov/43228432/",
+      "sample_license": "public-metadata",
+      "sample_content_level": "metadata",
+      "storable": true
+    }
+  ]
+}

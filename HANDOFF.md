@@ -13,6 +13,8 @@
   - **۵۰٬۰۰۰ سند**: ساخت `15.748 s` (`3175.0 docs/s`)، حجم `43,724,800 B` (`874.5 B/doc`)، `p50=1.714 ms`، `p95=p99=44.986 ms`، همان معیارها (`0.8000` / `0.3333`).
   - **۱۰۰٬۰۰۰ سند**: ساخت `31.779 s` (`3146.7 docs/s`)، حجم `87,433,216 B` (`874.3 B/doc`)، `p50=1.733 ms`، `p95=p99=75.172 ms`، همان معیارها (`0.8000` / `0.3333`).
   - دلیل `0.8000` / `0.3333`: در پرسش `mathematics unknown_optional_term?` واژهٔ `mathematics` بیش از سقف ایمنی `MAX_ANCHOR_DOCS = 512` سند را پوشش می‌دهد و `_partial_match` به‌درستی از گسترش واژهٔ بیش‌ازحد عام خودداری می‌کند؛ پرسش `quantum_unobtainium_absent_xyz` نیز عمداً بی‌پاسخ است. ایستگاه‌های `500,000` و `1,000,000` و همچنین سنجش `RSS`/`CPU` روی لینوکس (در ویندوز `null` ثبت شده) هنوز اجرا نشده‌اند.
+- آزمون زندهٔ تک‌درخواست روی APIهای آزاد ([docs/results/live-providers-smoke.json](docs/results/live-providers-smoke.json)؛ بدون کلید پولی، بدون خزش گسترده، با `SARCHU_USER_AGENT` دارای پیوند مخزن): **۷ از ۸** پرسش موفق بود — Wikipedia EN (`1004.2 ms`، `3` نتیجه)، Wikipedia FA (`1137.2 ms`، `3` نتیجه)، Wikidata (`963.0 ms`، `3` نتیجه)، OpenAlex (`2591.2 ms`، `3` نتیجه)، Crossref (`8571.7 ms`، `3` نتیجه)، Europe PMC (`2823.3 ms`، `3` نتیجه) و PubMed (`1590.9 ms`، `3` نتیجه). اتصال `arxiv` در این محیط ویندوز به‌دلیل `SSLCertVerificationError: unable to get local issuer certificate` fail-closed متوقف شد (تأیید TLS عمداً خاموش نشد؛ نیازمند بررسی زنجیرهٔ گواهی در محیط مقصد لینوکس).
+- **توجه دربارهٔ Crossref / Wikidata**: در خروجی زنده، `sample_url` ویکی‌دیتا `http://www.wikidata.org/entity/Q1771279` بود و در این آزمون فقط تک‌درخواست انجام شده (ادغام گسترده یا خزش زنده اجرا نشده است).
 
 **ماژول‌ها، درگاه‌ها و فرمان‌های جدید (`feat/autonomous-search`)** ·
 - ماژول‌های جدید: `resources.py` (P8)، `connectivity.py` (P7)، `sources_registry.py` (P5)، `ranking.py` (P6)، `crawler.py` (P3)، `expansion.py` (P4)، `orchestrator.py` (P1)، `admin.py` (P9)، همراه با توسعهٔ `store.py` (`SCHEMA = 8`)، `bundle.py`، `fetch.py` (`extra_headers`)، `providers.py` (۸ اتصال‌دهنده و `ResilientProviderRunner`)، `api.py` و `__main__.py`.
@@ -26,7 +28,8 @@
 |---|---|
 | P1 · Search Orchestrator (`local`/`online`/`hybrid`/`auto`، ۱۱ مرحله، ۸ سیگنال کیفیت، SSE، تشخیص ۹ زبان شامل اصلاح عربی) | `Implemented and tested` (آفلاین و fixture) |
 | P2 · زیرساخت `ResilientProviderRunner` (timeout، backoff+jitter، rate limit، circuit breaker، سهمیه/هزینهٔ SQLite، کش فقط برای `storable`) | `Implemented and tested` (آفلاین و fixture) |
-| P2 · اتصال‌دهنده‌های Wikipedia، Wikidata، OpenAlex، Crossref، arXiv، Europe PMC، PubMed | `Implemented but unverified` (پارسرها با fixture تست شدند؛ فراخوانی زندهٔ اینترنتی اجرا نشده است) |
+| P2 · اتصال‌دهنده‌های Wikipedia (EN/FA)، Wikidata، OpenAlex، Crossref، Europe PMC، PubMed | `Implemented and tested` (آزمون زندهٔ تک‌درخواست موفق در `live-providers-smoke.json`؛ آزمایش بار/مداوم باز) |
+| P2 · اتصال‌دهندهٔ arXiv | `Implemented but unverified` (پارسر با fixture سبز؛ درخواست زنده در ویندوز با `SSLCertVerificationError` fail-closed رد شد) |
 | P2 · Google CSE (توقف رسمی ۲۰۲۷-۰۱-۰۱)، Bing Web Search API (بازنشسته ۲۰۲۵-۰۸-۱۱)، Brave Search API (نیازمند کلید پولی و منع ذخیرهٔ دائم) | `Blocked by external dependency` (Brave با `storable=False` پیاده‌سازی و با fixture تست شده است) |
 | P3 · Autonomous Crawler (async، تک‌نویسنده، upsert-before-complete، وضعیت‌های `200/304/404/410/429/451/5xx`، `noindex`، SSRF، بازیابی crash) | `Implemented and tested` (آفلاین و fake transport؛ خزش زندهٔ گسترده بدون تأیید اجرا نشده است) |
 | P4 · Self-Expanding Index (ثبت شکاف بی‌نام، بررسی مجوز/ذخیره، metadata-only، برنامهٔ تازه‌سازی) | `Implemented and tested` (آفلاین و fixture) |
