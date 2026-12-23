@@ -327,7 +327,11 @@ def _matches_search_filters(item: dict[str, Any], request: Search) -> bool:
         if str(item.get("type", "article")) != request.filters.type:
             return False
     if request.filters.available_offline:
-        if str(item.get("content_level", "metadata")) == "metadata":
+        # Live-only results are NOT stored in the local archive.
+        if (
+            item.get("origin_mode") == "live"
+            or str(item.get("content_level", "metadata")) == "metadata"
+        ):
             return False
     if request.filters.topic:
         target_topic = normalize(request.filters.topic)
@@ -355,6 +359,7 @@ def orchestrate_stream(
     thresholds: QualityThresholds = QualityThresholds(),
     weights: RankingWeights = RankingWeights(),
     record_gaps: bool = False,
+    queue_gap_consent: bool = False,
     apply_rerank: bool = False,
     now_ts: float | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -521,9 +526,13 @@ def orchestrate_stream(
                 retrievers.append(f"live:{prov.provider_id}")
                 online_items.extend(filtered_live)
 
-    # Stages 8, 9, 10: fusion, deduplication, final ranking and strict limit enforcement.
-    if request.cursor is not None:
-        merged_items = _deduplicate_items([*final_local, *online_items])
+    # Stages 8, 9, 10: fusion, deduplication, final ranking and lossless pagination.
+    has_more_local = bool(local_payload.get("next_cursor"))
+    if request.cursor is not None or (has_more_local and mode == "auto"):
+        # Keep local pages strictly lossless (zero skipped/duplicated docs) while preserving cursor.
+        merged_items = list(final_local)[: request.limit]
+        next_cursor = local_payload.get("next_cursor")
+        truncated = bool(local_payload.get("truncated", False))
     elif online_items:
         deduped_online = _deduplicate_items(online_items)
         merged_items = rank_candidates(
@@ -536,10 +545,13 @@ def orchestrate_stream(
             weights=weights,
             now_ts=ts,
         )
-        merged_items = _deduplicate_items(merged_items)
+        merged_items = _deduplicate_items(merged_items)[: request.limit]
+        next_cursor = None
+        truncated = False
     else:
-        merged_items = list(final_local)
-    merged_items = merged_items[: request.limit]
+        merged_items = list(final_local)[: request.limit]
+        next_cursor = local_payload.get("next_cursor")
+        truncated = bool(local_payload.get("truncated", False))
     online_items = _deduplicate_items(online_items)[: request.limit]
 
     final_quality = estimate_quality(
@@ -551,9 +563,12 @@ def orchestrate_stream(
         now_ts=ts,
     )
 
-    # Stage 11: privacy-safe aggregated gap signal (never marks unconsented jobs consented).
+    # Stage 11: explicit opt-in gap queuing using a separate short writer connection.
+    gap_queued = False
     if (
         record_gaps
+        and queue_gap_consent
+        and mode != "local"
         and not final_quality.sufficient
         and intent not in ("doi", "quoted", "topic_browse")
     ):
@@ -564,16 +579,27 @@ def orchestrate_stream(
         if terms and len(terms) <= 4:
             topic_key = " ".join(" ".join(t.tokens) for t in terms)
             try:
-                record_expansion_gap(
-                    db,
-                    topic_key,
-                    lang=detected_lang,
-                    consent=consent,
-                    reason=",".join(final_quality.reasons)[:64] or "insufficient",
-                    now=ts,
-                )
-            except sqlite3.Error:
-                pass
+                if quota_db_path is not None:
+                    with database(quota_db_path, write=True) as wdb:
+                        gap_queued = record_expansion_gap(
+                            wdb,
+                            topic_key,
+                            lang=detected_lang,
+                            consent=True,
+                            reason=",".join(final_quality.reasons)[:64] or "insufficient",
+                            now=ts,
+                        )
+                else:
+                    gap_queued = record_expansion_gap(
+                        db,
+                        topic_key,
+                        lang=detected_lang,
+                        consent=True,
+                        reason=",".join(final_quality.reasons)[:64] or "insufficient",
+                        now=ts,
+                    )
+            except (sqlite3.Error, OSError, ValueError):
+                degraded.append("gap-record-failed")
 
     yield (
         "supplement",
@@ -583,10 +609,11 @@ def orchestrate_stream(
             "online_triggered": True,
             "online_used": online_used,
             "persisted_count": persisted_count,
+            "gap_queued": gap_queued,
             "items": merged_items,
             "live_items": online_items,
-            "next_cursor": None if online_used else local_payload.get("next_cursor"),
-            "truncated": False if online_used else local_payload.get("truncated", False),
+            "next_cursor": next_cursor,
+            "truncated": truncated,
             "quality": final_quality.to_dict(),
             "retrievers": list(dict.fromkeys(retrievers)),
             "degraded": list(dict.fromkeys(degraded)),
