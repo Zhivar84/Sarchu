@@ -8,21 +8,26 @@ item completed/rescheduled so DB errors never silently drop unindexed pages.
 
 import asyncio
 import json
+import math
 import sqlite3
+import threading
 import time
+from collections import OrderedDict, defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .connectivity import ConnectivityManager
 from .extract import (
+    DuplicateMatch,
     ExistingSignature,
+    ExtractedPage,
     build_shingles,
-    classify_duplicate,
     content_digest,
     extract_html,
+    jaccard_similarity,
     parse_robots_directives,
 )
 from .fetch import FetchError, FetchLimits, FetchResponse, safe_fetch
@@ -78,25 +83,295 @@ def recover_crawler(db: sqlite3.Connection, *, now: float | None = None) -> dict
     return {"reset_in_flight": in_flight, "reset_leases": leases}
 
 
+_SigKey = tuple[int, int, str]  # (doc_id, revision, row_digest)
+
+
+@dataclass
+class _WindowIndex:
+    entries: OrderedDict[_SigKey, ExistingSignature] = field(default_factory=OrderedDict)
+    by_canonical: dict[str, _SigKey] = field(default_factory=dict)
+    by_lang_digest: dict[tuple[str, str], _SigKey] = field(default_factory=dict)
+    inv: dict[tuple[str, int], set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
+    indexed_shingles: dict[_SigKey, frozenset[int]] = field(default_factory=dict)
+    unindexed_by_lang: dict[str, set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
+    total_shingles: int = 0
+
+
+class SignatureCache:
+    """Memory-bounded, version-keyed dedup signature cache with exact shingle lookup.
+
+    Entries are keyed by `(doc_id, revision, row_digest)` per database path. Updates,
+    deletions, `noindex` removals and DB replacements automatically evict stale entries.
+    Near-duplicate candidate selection uses the exact pigeonhole bound so results match
+    reference `classify_duplicate()` without recomputing unchanged documents.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_entries: int = 500,
+        max_total_shingles: int = 250_000,
+        max_indexed_shingles_per_doc: int = 4096,
+        max_databases: int = 4,
+    ) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._max_total_shingles = max(1, int(max_total_shingles))
+        self._max_indexed_per_doc = max(1, int(max_indexed_shingles_per_doc))
+        self._max_databases = max(1, int(max_databases))
+        self._lock = threading.Lock()
+        self._windows: OrderedDict[str, _WindowIndex] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._windows.clear()
+            self.hits = 0
+            self.misses = 0
+            self.evictions = 0
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "databases": len(self._windows),
+                "entries": sum(len(w.entries) for w in self._windows.values()),
+                "total_shingles": sum(w.total_shingles for w in self._windows.values()),
+                "hits": self.hits,
+                "misses": self.misses,
+                "evictions": self.evictions,
+            }
+
+    @staticmethod
+    def _db_key(db: sqlite3.Connection) -> str:
+        for row in db.execute("PRAGMA database_list"):
+            if str(row[1]) == "main":
+                return str(row[2] or "")
+        return ""
+
+    def _evict_key(self, win: _WindowIndex, key: _SigKey) -> None:
+        sig = win.entries.pop(key, None)
+        if sig is None:
+            return
+        if win.by_canonical.get(sig.canonical_url) == key:
+            win.by_canonical.pop(sig.canonical_url, None)
+        ld = (sig.lang, sig.digest)
+        if win.by_lang_digest.get(ld) == key:
+            win.by_lang_digest.pop(ld, None)
+        indexed = win.indexed_shingles.pop(key, None)
+        if indexed is not None:
+            for sh in indexed:
+                bucket = win.inv.get((sig.lang, sh))
+                if bucket is not None:
+                    bucket.discard(key)
+                    if not bucket:
+                        del win.inv[(sig.lang, sh)]
+            win.total_shingles -= len(indexed)
+        unindexed = win.unindexed_by_lang.get(sig.lang)
+        if unindexed is not None:
+            unindexed.discard(key)
+            if not unindexed:
+                del win.unindexed_by_lang[sig.lang]
+        self.evictions += 1
+
+    def _deindex_one(self, win: _WindowIndex, key: _SigKey, lang: str) -> None:
+        indexed = win.indexed_shingles.pop(key, None)
+        if indexed is None:
+            return
+        for sh in indexed:
+            bucket = win.inv.get((lang, sh))
+            if bucket is not None:
+                bucket.discard(key)
+                if not bucket:
+                    del win.inv[(lang, sh)]
+        win.total_shingles -= len(indexed)
+        win.unindexed_by_lang[lang].add(key)
+
+    def _add_entry(self, win: _WindowIndex, key: _SigKey, sig: ExistingSignature) -> None:
+        win.entries[key] = sig
+        win.by_canonical[sig.canonical_url] = key
+        if sig.digest:
+            win.by_lang_digest[(sig.lang, sig.digest)] = key
+        sh_len = len(sig.shingles)
+        if not sh_len:
+            return
+        if sh_len > self._max_indexed_per_doc:
+            win.unindexed_by_lang[sig.lang].add(key)
+            return
+        # Make room in the inverted index if adding this document would exceed the shingle budget.
+        while win.total_shingles + sh_len > self._max_total_shingles and win.indexed_shingles:
+            oldest_key = next(iter(win.indexed_shingles))
+            oldest_sig = win.entries.get(oldest_key)
+            if oldest_sig is not None:
+                self._deindex_one(win, oldest_key, oldest_sig.lang)
+            else:
+                win.indexed_shingles.pop(oldest_key, None)
+        if win.total_shingles + sh_len <= self._max_total_shingles:
+            for sh in sig.shingles:
+                win.inv[(sig.lang, sh)].add(key)
+            win.indexed_shingles[key] = sig.shingles
+            win.total_shingles += sh_len
+        else:
+            win.unindexed_by_lang[sig.lang].add(key)
+
+    def _sync_window(self, db: sqlite3.Connection, *, limit: int) -> _WindowIndex:
+        eff_limit = max(1, min(int(limit), self._max_entries))
+        db_key = self._db_key(db)
+        rows = db.execute(
+            "SELECT id, url, lang, revision, digest FROM documents "
+            "WHERE length(body) > 0 ORDER BY id DESC LIMIT ?",
+            (eff_limit,),
+        ).fetchall()
+
+        active_keys: list[_SigKey] = []
+        row_meta: dict[_SigKey, tuple[str, str]] = {}
+        for row in rows:
+            key: _SigKey = (int(row["id"]), int(row["revision"]), str(row["digest"]))
+            active_keys.append(key)
+            row_meta[key] = (str(row["url"]), str(row["lang"]))
+
+        with self._lock:
+            if not db_key:
+                # In-memory DBs are not safely sharable across connections by path.
+                win = _WindowIndex()
+                missing = active_keys
+            else:
+                existing_win = self._windows.get(db_key)
+                if existing_win is None:
+                    existing_win = _WindowIndex()
+                    self._windows[db_key] = existing_win
+                    while len(self._windows) > self._max_databases:
+                        self._windows.popitem(last=False)
+                else:
+                    self._windows.move_to_end(db_key)
+                win = existing_win
+                active_set = set(active_keys)
+                for stale_key in [k for k in win.entries if k not in active_set]:
+                    self._evict_key(win, stale_key)
+                missing = []
+                for key in active_keys:
+                    if key in win.entries:
+                        self.hits += 1
+                    else:
+                        missing.append(key)
+
+        if missing:
+            computed: list[tuple[_SigKey, ExistingSignature]] = []
+            for key in missing:
+                doc_id, rev, row_digest = key
+                body_row = db.execute(
+                    "SELECT body FROM documents WHERE id=? AND revision=? AND digest=?",
+                    (doc_id, rev, row_digest),
+                ).fetchone()
+                if body_row is None:
+                    continue
+                body = str(body_row[0])
+                if not body:
+                    continue
+                url, lang = row_meta[key]
+                computed.append(
+                    (
+                        key,
+                        ExistingSignature(
+                            url=url,
+                            canonical_url=url,
+                            lang=lang,
+                            digest=content_digest(body),
+                            shingles=build_shingles(body),
+                        ),
+                    )
+                )
+            with self._lock:
+                self.misses += len(computed)
+                # Insert oldest-first so newer documents stay warmest in the inverted index.
+                for key, sig in reversed(computed):
+                    if key not in win.entries:
+                        self._add_entry(win, key, sig)
+                while len(win.entries) > self._max_entries:
+                    oldest = next(iter(win.entries))
+                    self._evict_key(win, oldest)
+        return win
+
+    def get_signatures(
+        self, db: sqlite3.Connection, *, limit: int = 500
+    ) -> list[ExistingSignature]:
+        win = self._sync_window(db, limit=limit)
+        with self._lock:
+            return list(reversed(win.entries.values()))
+
+    def classify(
+        self,
+        db: sqlite3.Connection,
+        page: ExtractedPage,
+        *,
+        limit: int = 500,
+        near_threshold: float = 0.80,
+        min_near_tokens: int = 20,
+    ) -> DuplicateMatch:
+        """Match `page` against cached signatures with exact canonical/digest/Jaccard parity."""
+        win = self._sync_window(db, limit=limit)
+        from .text import normalize
+
+        token_count = len(normalize(page.text).split())
+        with self._lock:
+            canon_key = win.by_canonical.get(page.canonical_url)
+            if canon_key is not None and canon_key in win.entries:
+                return DuplicateMatch("same_canonical", win.entries[canon_key].url, 1.0)
+            if page.digest:
+                exact_key = win.by_lang_digest.get((page.lang, page.digest))
+                if exact_key is not None and exact_key in win.entries:
+                    return DuplicateMatch("exact", win.entries[exact_key].url, 1.0)
+            if token_count < min_near_tokens or not page.shingles:
+                return DuplicateMatch("unique", None, 0.0)
+            la = len(page.shingles)
+            # Exact pigeonhole bound: ANY subset of size p MUST share >= 1 shingle with any B
+            # satisfying |A & B| / |A | B| >= near_threshold.
+            probe_count = max(1, la - math.floor(near_threshold * la) + 1)
+            candidates: set[_SigKey] = set()
+            for idx, sh in enumerate(page.shingles):
+                if idx >= probe_count:
+                    break
+                bucket = win.inv.get((page.lang, sh))
+                if bucket:
+                    candidates.update(bucket)
+            unindexed = win.unindexed_by_lang.get(page.lang)
+            if unindexed:
+                candidates.update(unindexed)
+            best_sim = 0.0
+            best_url: str | None = None
+            for key in candidates:
+                other = win.entries.get(key)
+                if other is None or other.lang != page.lang or not other.shingles:
+                    continue
+                lb = len(other.shingles)
+                if min(la, lb) < near_threshold * max(la, lb) - 1e-12:
+                    continue
+                sim = jaccard_similarity(page.shingles, other.shingles)
+                if sim > best_sim or (
+                    sim == best_sim and best_url is not None and other.url < best_url
+                ):
+                    best_sim = sim
+                    best_url = other.url
+            if best_url is not None and best_sim >= near_threshold:
+                return DuplicateMatch("near", best_url, round(best_sim, 4))
+            return DuplicateMatch("unique", None, round(best_sim, 4))
+
+
+_DEFAULT_SIG_CACHE = SignatureCache()
+
+
+def reset_signature_cache() -> None:
+    """Clear the process-level crawler signature cache and telemetry counters."""
+    _DEFAULT_SIG_CACHE.reset()
+
+
+def signature_cache_stats() -> dict[str, int]:
+    """Return current bounded signature cache usage and hit/miss counters."""
+    return _DEFAULT_SIG_CACHE.stats()
+
+
 def _existing_signatures(db: sqlite3.Connection, *, limit: int = 500) -> list[ExistingSignature]:
-    rows = db.execute(
-        "SELECT url, lang, body FROM documents ORDER BY id DESC LIMIT ?", (limit,)
-    ).fetchall()
-    sigs: list[ExistingSignature] = []
-    for row in rows:
-        body = str(row["body"])
-        if not body:
-            continue
-        sigs.append(
-            ExistingSignature(
-                url=str(row["url"]),
-                canonical_url=str(row["url"]),
-                lang=str(row["lang"]),
-                digest=content_digest(body),
-                shingles=build_shingles(body),
-            )
-        )
-    return sigs
+    return _DEFAULT_SIG_CACHE.get_signatures(db, limit=limit)
 
 
 def _bump_host_interval(
@@ -386,7 +661,7 @@ def _process_fetched_item(
 
     # Deduplicate exact/near reposts without suppressing same-canonical updates.
     if body_text:
-        dup = classify_duplicate(page, _existing_signatures(db))
+        dup = _DEFAULT_SIG_CACHE.classify(db, page, limit=500)
         if dup.kind in ("exact", "near"):
             return apply_fetch_outcome(
                 db,
