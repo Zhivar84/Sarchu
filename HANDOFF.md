@@ -1,6 +1,44 @@
 <div dir="rtl" lang="fa">
 
-# تحویل Sarchu · رفع هفت شکست بازبینی و یکپارچه‌سازی سرتاسری (`fix/autonomous-integration`)
+# تحویل Sarchu · رفع پنج شکست بازبینی دوم و تکمیل صف گسترش (`fix/autonomous-integration-2`)
+
+**نقطهٔ ادامه** · شاخهٔ `fix/autonomous-integration-2` بر پایهٔ `fix/autonomous-review-2` در کامیت `3a5ce08` ([گزارش بازبینی دوم](AUTONOMOUS_REVIEW-b552dad.md)) ساخته شده است. **هیچ ادغام (`merge`) یا استقراری انجام نشده است** و شاخه‌های `main`، `feat/autonomous-search`، `fix/autonomous-review-1`، `fix/autonomous-integration` و `fix/autonomous-review-2` دست‌نخورده مانده‌اند. طرح پایگاه روی نسخهٔ **۹** باقی مانده است (بدون نیاز به مهاجرت تازه).
+
+**رفع کامل پنج شکست بازبینی دوم (`tests/test_autonomous_review_2.py` · ۶/۶ سبز)** ·
+1. **حفظ کامل محتوای آرشیو در `online` و worker (`src/sarchu/expansion.py`)**: `persist_storable_live_items()` درون `BEGIN IMMEDIATE` ابتدا سند فعلی و `tombstones` را می‌خواند؛ اگر سند موجود سطح غنی‌تر (`full_text > abstract > metadata`) یا متن هم‌سطح بلندتر/برابر داشته باشد، `title`، `level`، `body` و `license` بازنویسی نمی‌شوند، `aliases` حفظ و `topics` / `published_at` / `doi` فقط تکمیل می‌شوند. حذف‌ها، تغییر مجوز و `noindex` همچنان از مسیر `tombstones` و `delete()` مسدود می‌مانند.
+2. **رضایت یک‌باره و جلوگیری از فعال‌سازی مجدد بدون رضایت (`src/sarchu/expansion.py`)**: تکرار یک موضوع با `consent=False` فقط `deficit_count` و `updated_at` را به‌روز می‌کند و هرگز کار `done`/`failed` را به `pending` برنمی‌گرداند یا رضایت قبلی را به ارث نمی‌برد. `run_expansion_pipeline()` هنگام پایان هر کار (`done`/`failed`) مقدار `consented=0` می‌نویسد؛ اجرای دوباره فقط با `consent=True` تازه ممکن است.
+3. **مسدودسازی سرویس پولی Brave با قیمت نامعلوم یا بودجهٔ صفر (`src/sarchu/providers.py`)**: سازندهٔ `build_online_providers()` فقط زمانی Brave را فعال می‌کند که `SARCHU_BRAVE_COST_CENTS` یک عدد صحیح مثبت و `daily_cost_cents_limit >= brave_cost_cents` باشد؛ در `ResilientProviderRunner._reserve_attempt()` نیز اگر برای `brave` مقدار `cost_per_call_cents <= 0` باشد پیش از هر فراخوانی با `live-cost-unknown` رد می‌شود.
+4. **صداقت فیلتر `available_offline` (`src/sarchu/orchestrator.py`)**: `_matches_search_filters()` همهٔ نتایج `origin_mode == "live"` را هنگام `available_offline=True` رد می‌کند تا فقط سندهای واقعاً ذخیره‌شده در آرشیو محلی برگردند.
+5. **حفظ `next_cursor` و صفحه‌بندی بی‌اتلاف در حالت `auto` (`src/sarchu/orchestrator.py`)**: وقتی صفحات محلی بیشتری باقی مانده (`has_more_local`) یا `request.cursor` ارسال شده، فهرست `items` ترتیب دقیق محلی و `next_cursor` را حفظ می‌کند (بدون حذف یا تکرار اسناد محلی) و نتایج زنده در `live_items` جدا می‌مانند؛ تغییر `generation` همچنان `StaleCursor` (`409`) برمی‌گرداند.
+
+**تکمیل صف گسترش اختیاری و اصلاحات رابط وب** ·
+- **تنظیمات مدیر (`OnlineConfig` در `providers.py`)**: گزینهٔ `SARCHU_ONLINE_RECORD_GAPS=1` (پیش‌فرض خاموش) اضافه شد.
+- **رضایت جداگانه در API، CLI و وب (`api.py`، `__main__.py`، `web/`)**: فیلد `queue_gap` (در CLI پرچم `--queue-gap` و در وب تیک مستقل `#queue-gap` پیش‌فرض خاموش و غیرفعال تا فعال‌سازی مدیر) فقط در حالت غیرمحلی و هنگام ناکافی بودن کیفیت نهایی، موضوع را با یک اتصال نویسندهٔ کوتاه (`quota_db_path`) و با `consented=1` ثبت می‌کند؛ خطای نوشتن به‌صورت `gap-record-failed` در `degraded` اعلام می‌شود.
+- **راهنمای وب و پایان جریان (`src/sarchu/web/app.js`)**: متن راهنما حالت پیش‌فرض محلی، رضایت جست‌وجوی بیرونی، مجوز مستقل صف گسترش و سیاست حفظ آرشیو را توضیح می‌دهد؛ برچسب `#stream-pending` در بلوک `finally` پس از پایان جریان پاک می‌شود.
+
+**نتایج آزمون‌ها (`bash tools/check.sh`)** ·
+- Python `3.12.15` / SQLite `3.53.1` (ویندوز):
+  - `ruff format`: **۶۲ فایل مطابق قالب‌بندی**
+  - `ruff check`: **All checks passed!**
+  - `mypy src`: **۲۶ فایل منبع بدون خطا**
+  - `pytest`: **۱۲۳/۱۲۳ موفق** (۸۷ پایه + ۸/۸ `test_autonomous_review.py` + ۶/۶ `test_autonomous_review_2.py` + ۱۰/۱۰ `test_autonomous.py` + ۵/۵ `test_autonomous_integration.py` + ۵/۵ `test_autonomous_integration_2.py` + مهاجرت‌های `v7→v8` و `v8→v9`)؛ تنها هشدار قدیمی `StarletteDeprecationWarning` باقی است.
+  - `tools/evaluate.py`: **`dev 21 / 21`**، **`test 9 / 9`** (**۳۰/۳۰**)
+- **وضعیت پیکرهٔ دوزبانه (`data/qa/bench/passages.db`)**: در این محیط محلی موجود نیست و هیچ عدد جدیدی ساخته نشده است. مقادیر مرجع دور دوم ([docs/results/autonomous-review-2.json](docs/results/autonomous-review-2.json)) روی `orchestrate_search` پیش‌فرض: فارسی `3853/4799 (80.29%)`، `Hit@10=87.58%`، `MRR@10=0.8336` و انگلیسی `5088/8474 (60.04%)`، `Hit@10=77.78%`، `MRR@10=0.6673` (هم‌تراز با `retrieve`).
+- **محدودیت‌های باقی‌مانده**: اجرای مجدد `tools/eval_passages.py` روی میزبان دارای پیکره، سنجش `RSS`/`CPU` و آزمون بار HTTP روی لینوکس (`small` ۲C/۴G)، بررسی زنجیرهٔ گواهی TLS برای `arXiv` در ویندوز، دریافت/تازه‌سازی خودکار `robots.txt` از طریق CLI، تنظیم وزن‌های اختیاری `ranking.py` فقط روی `dev`، و ایستگاه‌های ۵۰۰k/۱M.
+
+**فرمان‌های استفاده**:
+```bash
+uv sync --frozen
+bash tools/check.sh
+# فعال‌سازی اختیاری سمت مدیر (پیش‌فرض همگی خاموش):
+# SARCHU_ONLINE_ENABLED=1 SARCHU_ONLINE_PROVIDERS=wikipedia:en,wikipedia:fa
+# SARCHU_ONLINE_ALLOW_STORAGE=1 SARCHU_ONLINE_PERSIST_INDEX=1 SARCHU_ONLINE_RECORD_GAPS=1
+# برای Brave پولی (اختیاری): SARCHU_BRAVE_COST_CENTS=<positive-int> SARCHU_ONLINE_DAILY_COST_CENTS_LIMIT=<budget>
+```
+
+---
+
+## سابقهٔ تحویل قبلی (`fix/autonomous-integration`)
 
 **نقطهٔ ادامه** · شاخهٔ `fix/autonomous-integration` بر پایهٔ شاخهٔ بازبینی `fix/autonomous-review-1` در کامیت `3ae007d` ([گزارش بازبینی](AUTONOMOUS_REVIEW-4cb172e.md)) ساخته شده است. **هیچ ادغام (`merge`) یا استقراری روی سرور انجام نشده است** و شاخه‌های `main`، `feat/autonomous-search` و `fix/autonomous-review-1` دست‌نخورده مانده‌اند.
 
