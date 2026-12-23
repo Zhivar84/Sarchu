@@ -1,6 +1,46 @@
 <div dir="rtl" lang="fa">
 
-# تحویل Sarchu · بهینه‌سازی تشخیص محتوای تکراری خزنده (`perf/crawl-dedup`)
+# تحویل Sarchu · هم‌ارزی کامل کش خزنده و بنچمارک ۸۱٬۷۲۲ رکوردی (`fix/dedup-parity`)
+
+**نقطهٔ ادامه** · شاخهٔ `fix/dedup-parity` بر پایهٔ `test/dedup-review-1` در کامیت `f4cd8e6` ([گزارش بازبینی کش](DEDUP_REVIEW-f1671c0.md)) ساخته شده است. **هیچ ادغام (`merge`)، استقرار یا خزش زندهٔ گسترده‌ای انجام نشده است** و فایل‌های دادهٔ بازیابی‌شده (`data/qa/bench/` و پیوست ZIP) در `.gitignore` مانده و هرگز commit نشده‌اند. طرح پایگاه روی نسخهٔ **۹** است.
+
+**بازیابی و تأیید مجموعهٔ اصلی ۸۱٬۷۲۲ رکوردی (`tools/restore_benchmark.py`)** ·
+- از پیوست محلی `Sarchu-benchmark-81722-v9.zip` بازیابی و با `--check` تأیید شد: `documents=81722`، `original_sqlite_bytes=true`، `schema=9`، `questions=16565`.
+- هم‌ارزی `level != 'metadata'` و `length(body) > 0` روی کل آرشیو بررسی شد: `mismatch=0` (`with_text=3170`، `last500_with_text=0`).
+
+**سه اصلاح پیاده‌سازی‌شده (`src/sarchu/crawler.py`)** ·
+1. **نگاشت چندکلیدی برای نسخه‌های یکسان**: `by_canonical` و `by_lang_digest` از تک‌کلید به `dict[..., set[_SigKey]]` تغییر کردند تا حذف یا ویرایش یکی از کپی‌های یکسان هرگز کپی باقی‌مانده را پنهان نکند (جدیدترین کلید مطابق `ORDER BY id DESC` برگردانده می‌شود).
+2. **بازگرداندن دقیق پنجرهٔ ۵۰۰ ردیفی مرجع**: کوئری `_sync_window()` اکنون ابتدا `SELECT id, url, lang, revision, digest, level FROM documents ORDER BY id DESC LIMIT ?` را اجرا و سپس ردیف‌های `metadata` را در پایتون رد می‌کند؛ هم‌ارزی کامل با مرجع حفظ و اسکن ۷۸٬۵۵۲ ردیف کتاب‌ها حذف شد.
+3. **حسابداری صادقانه و سقف واقعی حافظه برای متون بلند**: مجموعه‌های شینگل در `retained_shingles` و postings در `inv` هر دو به‌طور مستقل تحت سقف `max_total_shingles` (`250_000`) و `max_indexed_shingles_per_doc` (`4096`) نگه‌داری می‌شوند؛ اسناد بزرگ‌تر یا قدیمی‌تر از سقف حافظه آزاد و فقط فرادادهٔ سبکشان (`shingle_count`) حفظ می‌شود و در صورت نیاز با fallback مرحله‌ای تک‌ردیفی از SQLite (`disk_fallback_reads`) بدون از دست دادن تطبیق نزدیک بررسی می‌شوند. `stats()` مقادیر `retained_docs`، `disk_fallback_docs`، `stored_signature_shingles`، `inverted_index_shingles` و `disk_fallback_reads` را جداگانه گزارش می‌کند.
+
+**نتایج آزمون‌ها (معادل دقیق `tools/check.sh` روی PowerShell به‌دلیل محدودیت MSYS2 `0xC0000022` در sandbox ویندوز)** ·
+- `ruff format --check src tools tests`: **۶۹ فایل مطابق قالب‌بندی**
+- `ruff check src tools tests`: **All checks passed!**
+- `mypy src`: **Success: no issues found in 26 source files**
+- `pytest -q`: **۱۳۷/۱۳۷ موفق** (۱۳۴ قبلی + ۲/۲ `tests/test_dedup_review.py` + تست جدید چندکپی، ویرایش، حذف/`noindex` و سقف سخت حافظه در `tests/test_crawl_dedup.py`)؛ تنها هشدار قدیمی `StarletteDeprecationWarning` باقی است.
+- `python tools/evaluate.py`: **`dev 21 / 21`**، **`test 9 / 9`** (**۳۰/۳۰**)
+
+**نتایج بنچمارک واقعی (محیط ویندوز، Python `3.12.15`، SQLite `3.53.1`؛ `RSS` در ویندوز `null`)** ·
+1. **۱٬۰۰۰ صفحهٔ پیوندی روی کپی آرشیو ۸۱٬۷۲۲ رکوردی (`tools/bench_crawl_search.py --source data/qa/bench/passages.db` · [dedup-parity-81k-1k.json](docs/results/dedup-parity-81k-1k.json))**:
+   - تعداد اولیه: **`81,722` سند** → نهایی **`82,722` سند**، `outcomes={"ok": 1000}`، `integrity=ok`، `db_bytes=121,344,000`.
+   - `100` صفحه: `5.563 s` کل، `1.234 s` CPU، `http p95=16.0 ms`
+   - `500` صفحه: `16.563 s` کل، `4.297 s` CPU، `http p95=16.0 ms`
+   - `1,000` صفحه: **`29.328 s` کل**، **`8.281 s` CPU** (مقایسه با `27.04 s` در `dedup-review-f1671c0.json` روی لینوکس و `159.51 s` در پایلوت پایه؛ تفاوت میزبان ویندوز/لینوکس لحاظ شود)، `http requests=139`، `errors=0`، `p50=0.0 ms`، **`p95=p99=max=16.0 ms`**.
+2. **ارزیابی کامل ۱۳٬۲۷۳ سؤال نهایی روی آرشیو ۸۱٬۷۲۲ رکوردی (`tools/eval_passages.py` · [dedup-parity-eval-heldout.json](docs/results/dedup-parity-eval-heldout.json))**:
+   - فارسی (`n=4,799`): `top1=3853 (80.29%)`، **`Hit@10=0.8758`**، **`MRR@10=0.8336`**، `p50=1.655 ms`، `p95=3.853 ms`، `p99=5.057 ms`.
+   - انگلیسی (`n=8,474`): `top1=5088 (60.04%)`، **`Hit@10=0.7778`**، **`MRR@10=0.6673`**، `p50=1.730 ms`، `p95=3.906 ms`، `p99=5.305 ms`.
+3. **۱۰٬۰۰۰ صفحهٔ آفلاین از پایگاه خالی (`tools/bench_crawl_10k.py --pages 10000 --hosts 20` · [dedup-parity-10k.json](docs/results/dedup-parity-10k.json) · تعداد اولیه: `0` سند)**:
+   - متون بلند فارسی/انگلیسی (`100` سند، `2,216,900` نویسه، ۲۰ جست‌وجو): `1.6915 s` کل، `1.6406 s` CPU (`stored_signature_shingles=inverted_index_shingles=239,600`، `disk_fallback_docs=0`، `1,900` hit / `100` miss).
+   - `10,000` صفحه (۲۰ مبدأ، پروفایل `small`): **`345.422 s` کل**، **`139.422 s` CPU** (در برابر `179.625 s` CPU قبلی روی همین میزبان)، `db_bytes=38,476,640`، `search_p95=15.390 ms`، `integrity=ok`، `entries=500`، `retained_docs=500`، `disk_fallback_docs=0`، `stored_signature_shingles=inverted_index_shingles=31,500`، `hits=4,864,751`، `misses=9,999`، `evictions=9,499`.
+
+**محدودیت‌های باقی‌مانده** ·
+- سنجش `RSS` فرایند و اجرای `taskset -c 0,1 prlimit --as=2147483648` فقط روی لینوکس موجود است (در ویندوز `null` ثبت شده).
+- در آرشیو ۸۱٬۷۲۲ رکوردی فعلی، ۵۰۰ سند آخر همگی فرادادهٔ گوتنبرگ هستند (`last500_with_text=0`)؛ در نتیجه طبق پنجرهٔ دقیق مرجع، `crawl_batch` تا پیش از ورود متن‌های تازه فقط همان ۵۰۰ ردیف آخر را بررسی می‌کند.
+- اتصال مستقیم `safe_fetch` روی VPS مقصد، زنجیرهٔ گواهی TLS برای `arXiv` در ویندوز و خزش واقعی گسترده همچنان بازند.
+
+---
+
+## سابقهٔ تحویل قبلی (`perf/crawl-dedup`)
 
 **نقطهٔ ادامه** · شاخهٔ `perf/crawl-dedup` بر پایهٔ `test/crawl-pilot-1` در کامیت `7eff67d` ([گزارش پایلوت](CRAWL_PILOT-a9061a4.md)) ساخته شده است. **هیچ ادغام (`merge`)، استقرار یا خزش زندهٔ گسترده‌ای انجام نشده است** و شاخه‌های `main`، `feat/autonomous-search`، `fix/autonomous-review-1..3`، `fix/autonomous-integration-1..3` و `test/crawl-pilot-1` دست‌نخورده مانده‌اند. طرح پایگاه روی نسخهٔ **۹** باقی مانده است (بدون نیاز به مهاجرت).
 
