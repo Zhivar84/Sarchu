@@ -1,6 +1,49 @@
 <div dir="rtl" lang="fa">
 
-# تحویل Sarchu · موتور جست‌وجوی مستقل و آفلاین-اول (`feat/autonomous-search`)
+# تحویل Sarchu · رفع هفت شکست بازبینی و یکپارچه‌سازی سرتاسری (`fix/autonomous-integration`)
+
+**نقطهٔ ادامه** · شاخهٔ `fix/autonomous-integration` بر پایهٔ شاخهٔ بازبینی `fix/autonomous-review-1` در کامیت `3ae007d` ([گزارش بازبینی](AUTONOMOUS_REVIEW-4cb172e.md)) ساخته شده است. **هیچ ادغام (`merge`) یا استقراری روی سرور انجام نشده است** و شاخه‌های `main`، `feat/autonomous-search` و `fix/autonomous-review-1` دست‌نخورده مانده‌اند.
+
+**تغییر نسخهٔ طرح پایگاه (`v8 → v9`)** · ستون `consented INTEGER NOT NULL DEFAULT 0 CHECK(consented IN (0,1))` با مهاجرت اتمی `migrate_v8` به جدول `expansion_jobs` افزوده شد (`src/sarchu/store.py`، `SCHEMA = 9`). تمام رکوردهای قبلی پس از مهاجرت با `consented=0` علامت می‌خورند تا هیچ موضوع با رضایت نامعلوم هرگز به سرویس خارجی ارسال نشود. `state.generation` در مهاجرت تغییر نمی‌کند. پیش از ارتقای پایگاه‌های نسخهٔ ۱ تا ۸ پشتیبان کامل بگیرید.
+
+**رفع کامل هفت شکست بازبینی (`tests/test_autonomous_review.py` · ۸/۸ سبز)** ·
+1. **رزرو اتمی سهمیه و هزینه پیش از هر تلاش/retry** (`providers.py`): `_reserve_attempt()` درون `BEGIN IMMEDIATE` کوتاه (و بسته پیش از فراخوانی شبکه) شمارندهٔ `calls_used` و `cost_cents_used` را رزرو می‌کند؛ `_save_health_status()` فقط سلامت و circuit breaker را به‌روز می‌کند تا شمارنده‌های دو worker هم‌زمان بازنویسی نشوند.
+2. **سقف پایدار در برابر بودجهٔ موقت** (`providers.py`): مصرف مؤثر برابر `max(persistent, ProviderBudget)` است، بنابراین ساخت `ProviderBudget()` تازه سهمیه را صفر نمی‌کند ولی بودجهٔ سخت‌گیرانه‌تر می‌تواند محدودیت بیشتری اعمال کند. تغییر روز UTC نیز در `_reserve_attempt()` لحاظ می‌شود.
+3. **رضایت مستقل هر کار در صف گسترش** (`expansion.py`، `store.py`): `record_expansion_gap()` مقدار `consented` را مستقل ذخیره می‌کند و `run_expansion_pipeline()` به‌طور پیش‌فرض `consent=False` است و فقط کارهای `status='pending' AND consented=1` را می‌فرستد. `recover_expansion_jobs()` کارهای متوقف‌شده (`running`/`paused`) را بدون اعطای رضایت به `pending` برمی‌گرداند. در `tests/test_autonomous.py::test_p4_p5_expansion_sources_and_multilingual_detection` برای سناریوی مثبتِ ایندکس به‌درستی `consent=True` ثبت و در کنارش آزمون منفی مستقل (`private topic` با `consent=False` → `skipped_consent == 1`) افزوده شد.
+4. **رعایت سقف `limit` پس از ادغام و حذف تکراری‌ها** (`orchestrator.py`): خروجی نهایی و `live_items` دقیقاً تا `request.limit` برش می‌خورند.
+5. **اعمال فیلترهای زبان و `Filters` روی نتایج زنده** (`orchestrator.py`): `_matches_search_filters()` فیلترهای `languages`، `type`، `available_offline` (`content_level != 'metadata'`) و `topic` را پیش از ادغام/برش اعمال می‌کند.
+6. **قرارداد مشترک `Search` در `OrchestrateRequest`** (`api.py`): فیلد `filters: Filters` به `POST /v1/search/orchestrate` و `POST /v1/search/stream` اضافه شد.
+7. **عدم سقوط اتصال فقط‌خواندنی در مکمل آنلاین** (`providers.py`، `orchestrator.py`، `api.py`): اگر نوشتن سهمیه ممکن نباشد (`readonly` و نبود `quota_db_path`)، اجرا پیش از تماس با ارائه‌دهنده با `quota-store-unavailable` fail-closed متوقف می‌شود و نتایج محلی حفظ می‌شوند. در حالت فعال‌سازی صریح مدیر، API و CLI از `quota_db_path=path` (تراکنش نوشتن کوتاه پیش از شبکه) استفاده می‌کنند.
+
+**ترتیب پیش‌فرض جست‌وجوی محلی** · برای جلوگیری از افت فارسی (`80.29% → 73.56%` در رتبهٔ یک)، مقدار پیش‌فرض `apply_rerank` در `orchestrate_search` و `orchestrate_stream` به **`False`** تغییر داده شد؛ رتبه‌بندی چندسیگناله فقط با `apply_rerank=True` (اختیاری) فعال می‌شود.
+
+**یکپارچه‌سازی صریح سمت مدیر، API، وب و CLI** ·
+- **پیکربندی صریح آنلاین (`OnlineConfig` در `providers.py`)**: به‌صورت پیش‌فرض خاموش (`enabled=False`). فعال‌سازی فقط با متغیرهای محیطی `SARCHU_ONLINE_ENABLED=1` و `SARCHU_ONLINE_PROVIDERS=...` (و به‌صورت اختیاری `SARCHU_ONLINE_DAILY_CALL_LIMIT`، `SARCHU_ONLINE_DAILY_COST_CENTS_LIMIT`، `SARCHU_ONLINE_ALLOW_STORAGE=1`، `SARCHU_ONLINE_PERSIST_INDEX=1`). رضایت کاربر به‌تنهایی هرگز دسترسی آنلاین را فعال نمی‌کند.
+- **API و SSE (`api.py`)**: درگاه `POST /v1/search/stream` اضافه شد تا عبارت خصوصی هرگز در URL قرار نگیرد (`GET /v1/search/stream` همچنان فقط محلی/بی‌رضایت می‌ماند). `GET /v1/explore` فقط پرچم‌های `online_available`، `online_providers` و `online_persist_index` را اعلام می‌کند.
+- **رابط وب (`src/sarchu/web/`)**: حفظ کامل فیلترهای قبلی (`lang`، `kind`، `offline`، `topic`، `strict`، صفحه‌بندی)، افزودن انتخابگر حالت (`local` پیش‌فرض / `auto` / `online` / `hybrid`) و تیک رضایتِ پیش‌فرض خاموش (غیرفعال در صورت خاموشی سرور)، نمایش فوری فاز `local` و تکمیل آنلاین با `POST /v1/search/stream`، و حفظ کامل نتایج محلی هنگام خطا یا کندی سرویس بیرونی.
+- **فرمان‌های جدید CLI (`src/sarchu/__main__.py`)**: `orchestrate` (با فیلترها و پیکربندی محیطی)، `crawl-setup`، `crawl-robots`، `crawl-seed`، `crawl --license-rule origin=license:level` و `expand --recover --consent --allow-full-text --profile`.
+
+**نتایج آزمون‌ها و بازتولید محلی** ·
+- `uv run --frozen ruff format src tools tests && bash tools/check.sh` روی Python `3.12.15` / SQLite `3.53.1` (ویندوز):
+  - `ruff format`: **۶۰ فایل** مطابق قالب‌بندی
+  - `ruff check`: بدون خطا
+  - `mypy src`: **۲۶ فایل منبع بدون خطا**
+  - `pytest`: **۱۱۲/۱۱۲ موفق** (۸۷ تست پایه + ۸/۸ `test_autonomous_review.py` + ۱۰/۱۰ `test_autonomous.py` + ۵/۵ `test_autonomous_integration.py` + `test_migration_v7_to_v8` + `test_migration_v8_to_v9`)؛ تنها هشدار قدیمی `StarletteDeprecationWarning` باقی است.
+  - `tools/evaluate.py`: **`dev 21 / 21`**، **`test 9 / 9`** (**۳۰/۳۰**)
+- **وضعیت پیکرهٔ دوزبانه (`data/qa/bench/passages.db`)**: این پیکره **روی این محیط محلی موجود نیست** (`Test-Path data/qa/bench/passages.db` برابر `False`)؛ بنابراین هیچ عدد جدیدی ساخته یا ادعا نشده است. مقادیر مرجع ثبت‌شده در شاخهٔ بازبینی ([docs/results/autonomous-review-1.json](docs/results/autonomous-review-1.json)) برای مقایسه:
+  - فارسی (`4,799` پرسش): `retrieve` → رتبهٔ یک `3853/4799` (`80.29%`)، `Hit@10=87.58%`، `MRR@10=0.8336`، `p95=3.94 ms` | `orchestrate` بدون رتبه‌بندی مجدد (پیش‌فرض جدید) → همان رتبهٔ یک **`3853/4799`، `Hit@10=87.58%`، `MRR@10=0.8336`**، `p95=6.01 ms` (در برابر افت قبلی با رتبه‌بندی مجدد: `3530/4799`، `MRR@10=0.7949`).
+  - انگلیسی (`8,474` پرسش): `retrieve` → رتبهٔ یک `5088/8474` (`60.04%`)، `Hit@10=77.78%`، `MRR@10=0.6673`، `p95=3.92 ms` | `orchestrate` بدون رتبه‌بندی مجدد (پیش‌فرض جدید) → همان رتبهٔ یک **`5088/8474`، `Hit@10=77.78%`، `MRR@10=0.6673`**، `p95=6.24 ms` (در برابر `5028/8474`، `MRR@10=0.6652` قبلی).
+- **محدودیت‌های باقی‌مانده**: اجرای مجدد `tools/eval_passages.py` روی `data/qa/bench/passages.db` پس از ادغام روی میزبان دارای پیکره، سنجش `RSS`/`CPU` و آزمون بار HTTP روی لینوکس (`small` ۲C/۴G)، بررسی زنجیرهٔ گواهی TLS برای `arXiv` در ویندوز (در آزمون زندهٔ قبلی fail-closed شد)، تنظیم وزن‌های `ranking.py` فقط روی `dev`، و بنچمارک ۵۰۰k/۱M و پیکرهٔ واقعی وب باز. هیچ سرویس پولی یا خزش زندهٔ گسترده‌ای اجرا نشده است.
+
+**فرمان‌های بررسی**:
+```bash
+uv sync --frozen
+bash tools/check.sh
+```
+
+---
+
+## سابقهٔ تحویل قبلی (`feat/autonomous-search`)
 
 **نقطهٔ ادامه** · شاخهٔ `feat/autonomous-search` بر پایهٔ `feat/bilingual-search` در کامیت `408929f` ساخته شده است (ادغام و استقرار روی VPS انجام نشده‌اند). نقشهٔ معماری ده فاز، وضعیت رسمی APIهای خارجی و محدودیت‌های توکن‌سازی در [AUTONOMOUS_SEARCH_PLAN.md](AUTONOMOUS_SEARCH_PLAN.md) و خروجی خام بنچمارک مصنوعی در [docs/results/autonomous-synthetic-bench.json](docs/results/autonomous-synthetic-bench.json) ثبت شده‌اند.
 
