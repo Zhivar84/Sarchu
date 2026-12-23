@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -25,6 +26,8 @@ MANIFEST_NAME = "manifest.json"
 BUNDLE_DB_NAME = "sarchu.sqlite3"
 DELTA_FILE_NAME = "delta.jsonl"
 POINTER_NAME = "active_bundle.txt"
+ACTIVE_WORK_NAME = "active_work.txt"
+WORK_DIR_NAME = "work"
 APPLIED_SEQ_NAME = "applied_seq.txt"
 TOMBSTONE_LEDGER_NAME = "tombstones.jsonl"
 _CHUNK = 64 * 1024
@@ -188,12 +191,127 @@ def _merge_tombstones(
     return merged
 
 
+def _validate_bundle_id(bundle_id: str, error_code: str = "invalid-bundle-id") -> None:
+    if not bundle_id or any(ch in bundle_id for ch in "/\\\0:."):
+        raise ValueError(error_code)
+
+
+def _db_content_digest(db_path: Path) -> str:
+    """Hash canonical document and entity-graph state to prove exact equivalence on rollback."""
+    hasher = hashlib.sha256()
+    with database(db_path) as snap:
+        for row in snap.execute("SELECT url, digest FROM documents ORDER BY url"):
+            hasher.update(
+                json.dumps(
+                    ["doc", row[0], row[1]], ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+            )
+            hasher.update(b"\n")
+        for row in snap.execute(
+            "SELECT id, kind, canonical_name, lang, description, external_id "
+            "FROM entities ORDER BY id"
+        ):
+            hasher.update(
+                json.dumps(["ent", *row], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            )
+            hasher.update(b"\n")
+        for row in snap.execute(
+            "SELECT entity_id, alias, norm_alias, lang FROM entity_aliases "
+            "ORDER BY entity_id, norm_alias, lang"
+        ):
+            hasher.update(
+                json.dumps(["alias", *row], ensure_ascii=False, separators=(",", ":")).encode(
+                    "utf-8"
+                )
+            )
+            hasher.update(b"\n")
+        for row in snap.execute(
+            "SELECT e.src, e.relation, e.dst, d.url, e.evidence_version, e.evidence_span, "
+            "e.confidence FROM edges e JOIN documents d ON d.id=e.evidence_doc "
+            "ORDER BY e.src, e.relation, e.dst, d.url, e.evidence_version"
+        ):
+            hasher.update(
+                json.dumps(["edge", *row], ensure_ascii=False, separators=(",", ":")).encode(
+                    "utf-8"
+                )
+            )
+            hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def _is_work_copy_clean(work_db: Path, manifest: dict) -> bool:
+    meta = manifest.get("files", {}).get(BUNDLE_DB_NAME)
+    if not isinstance(meta, dict) or work_db.is_symlink() or not work_db.is_file():
+        return False
+    wal = work_db.with_name(BUNDLE_DB_NAME + "-wal")
+    if wal.exists():
+        if wal.is_symlink():
+            return False
+        if wal.stat().st_size > 0:
+            return False
+    actual_size, actual_hash = _sha256_file(work_db)
+    return actual_size == meta.get("bytes") and actual_hash == meta.get("sha256")
+
+
+def _prepare_work_db(
+    install_root: Path, activated_id: str, release_dir: Path, manifest: dict
+) -> tuple[str, Path]:
+    """Return a clean writable working DB copy without ever mutating releases/<id>/."""
+    _validate_bundle_id(activated_id)
+    work_root = install_root / WORK_DIR_NAME
+    work_root.mkdir(parents=True, exist_ok=True)
+    candidate_dir = work_root / activated_id
+    candidate_db = candidate_dir / BUNDLE_DB_NAME
+    if (
+        candidate_dir.is_dir()
+        and not candidate_dir.is_symlink()
+        and _is_work_copy_clean(candidate_db, manifest)
+    ):
+        return activated_id, candidate_db
+    slot = (
+        activated_id
+        if not candidate_dir.exists()
+        else f"{activated_id[:55]}-{secrets.token_hex(4)}"
+    )
+    target_dir = work_root / slot
+    stage = Path(tempfile.mkdtemp(prefix=".sarchu-work-", dir=work_root))
+    try:
+        src_db = _safe_relpath(release_dir, BUNDLE_DB_NAME)
+        dst_db = stage / BUNDLE_DB_NAME
+        shutil.copy2(src_db, dst_db)
+        meta = manifest["files"][BUNDLE_DB_NAME]
+        actual_size, actual_hash = _sha256_file(dst_db)
+        if actual_size != meta.get("bytes") or actual_hash != meta.get("sha256"):
+            raise ValueError("checksum-mismatch")
+        stage.rename(target_dir)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+    return slot, target_dir / BUNDLE_DB_NAME
+
+
+def _activate_release(
+    install_root: Path,
+    *,
+    activated_id: str,
+    work_slot: str,
+    applied_seq: int,
+    ledger: dict[str, dict[str, str]],
+) -> None:
+    """Persist deletion ledger and atomically switch active release, working copy and seq."""
+    _write_tombstone_ledger(install_root, ledger)
+    _atomic_write_text(install_root / ACTIVE_WORK_NAME, f"{work_slot}\n")
+    _atomic_write_text(install_root / POINTER_NAME, f"{activated_id}\n")
+    _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{applied_seq}\n")
+
+
 def _collect_authoritative_tombstones(
     install_root: Path,
-) -> tuple[dict[str, dict[str, str]], tuple[str, int] | None]:
+) -> tuple[dict[str, dict[str, str]], tuple[str, int] | None, Path | None]:
     """Union mirror ledger with the active release's tombstones; fail closed on corruption."""
     ledger = _read_tombstone_ledger(install_root)
     active_sync: tuple[str, int] | None = None
+    active_db: Path | None = None
     pointer = install_root / POINTER_NAME
     if pointer.exists():
         try:
@@ -203,7 +321,7 @@ def _collect_authoritative_tombstones(
         except Exception as exc:
             raise ValueError("cannot-read-active-tombstones") from exc
         ledger = _merge_tombstones(ledger, active_tombs)
-    return ledger, active_sync
+    return ledger, active_sync, active_db
 
 
 def _reconcile_stage_with_tombstones(
@@ -211,12 +329,13 @@ def _reconcile_stage_with_tombstones(
     base_manifest: dict,
     missing: dict[str, dict[str, str]],
     *,
-    reconciled_id: str,
-    target_applied_seq: int | None,
+    base_id: str,
+    active_db: Path | None,
+    active_sync: tuple[str, int] | None,
     signing_key: bytes | None,
     require_signature: bool,
-) -> dict:
-    """Apply missing tombstones to a staged DB copy and rewrite manifest without mutating source."""
+) -> tuple[str, dict]:
+    """Apply missing tombstones to a staged DB copy without advancing seq past unseen edits."""
     if base_manifest.get("signature") is not None and signing_key is None:
         raise ValueError("signature-key-required")
     db_path = _safe_relpath(stage_dir, BUNDLE_DB_NAME)
@@ -240,23 +359,41 @@ def _reconcile_stage_with_tombstones(
                 snap.execute("DELETE FROM documents WHERE url=?", (url,))
                 snap.execute("DELETE FROM crawl_validators WHERE url=?", (url,))
                 snap.execute("DELETE FROM crawl_queue WHERE url=?", (url,))
-            if target_applied_seq is not None:
-                snap.execute(
-                    """UPDATE sync_state
-                       SET applied_seq=CASE WHEN applied_seq < ? THEN ? ELSE applied_seq END,
-                           updated_at=?
-                       WHERE singleton=1""",
-                    (target_applied_seq, target_applied_seq, now),
-                )
         verify(snap)
-        doc_count = snap.execute("SELECT count(*) FROM documents").fetchone()[0]
-        generation = snap.execute("SELECT generation FROM state").fetchone()[0]
-        tomb_seq = snap.execute("SELECT COALESCE(MAX(seq), 0) FROM tombstones").fetchone()[0]
         sync_row = snap.execute(
             "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
         ).fetchone()
-        stream_id = str(sync_row["stream_id"])
-        applied_seq = int(sync_row["applied_seq"])
+        stage_stream = str(sync_row["stream_id"])
+        stage_seq = int(sync_row["applied_seq"])
+
+    # Advance applied_seq to the active release ONLY if reconciled state is provably identical
+    # to the active DB (e.g. a pure deletion with zero missed upserts/entity edits).
+    final_seq = stage_seq
+    if (
+        active_db is not None
+        and active_sync is not None
+        and active_sync[0] == stage_stream
+        and active_sync[1] > stage_seq
+    ):
+        active_tombs = _db_tombstones(active_db)
+        reconciled_tombs = _db_tombstones(db_path)
+        if set(active_tombs).issubset(reconciled_tombs) and _db_content_digest(
+            db_path
+        ) == _db_content_digest(active_db):
+            final_seq = active_sync[1]
+            with database(db_path, write=True) as snap:
+                with snap:
+                    snap.execute(
+                        "UPDATE sync_state SET applied_seq=?, updated_at=? WHERE singleton=1",
+                        (final_seq, now),
+                    )
+                verify(snap)
+
+    reconciled_id = _reconciled_bundle_id(base_id, missing, final_seq)
+    with database(db_path) as snap:
+        doc_count = snap.execute("SELECT count(*) FROM documents").fetchone()[0]
+        generation = snap.execute("SELECT generation FROM state").fetchone()[0]
+        tomb_seq = snap.execute("SELECT COALESCE(MAX(seq), 0) FROM tombstones").fetchone()[0]
         licenses = [
             r[0] for r in snap.execute("SELECT DISTINCT license FROM documents ORDER BY license")
         ]
@@ -268,8 +405,8 @@ def _reconcile_stage_with_tombstones(
             "bundle_id": reconciled_id,
             "generation": generation,
             "tombstone_seq": tomb_seq,
-            "outbox_seq": applied_seq,
-            "stream_id": stream_id,
+            "outbox_seq": final_seq,
+            "stream_id": stage_stream,
             "documents": doc_count,
             "licenses": licenses,
             "reconciled_from": base_manifest["bundle_id"],
@@ -284,7 +421,7 @@ def _reconcile_stage_with_tombstones(
         signing_key=signing_key,
         require_signature=require_signature,
     )
-    return written
+    return reconciled_id, written
 
 
 def _reconciled_bundle_id(base_id: str, missing: dict[str, dict[str, str]], seq: int | None) -> str:
@@ -299,9 +436,18 @@ def _reconciled_bundle_id(base_id: str, missing: dict[str, dict[str, str]], seq:
     return f"{base_id[: 64 - len(suffix)]}{suffix}"
 
 
+def _is_immutable_release_db(target_db: Path) -> bool:
+    resolved = target_db.resolve()
+    if resolved.name != BUNDLE_DB_NAME or resolved.parent.parent.name != "releases":
+        return False
+    release_dir = resolved.parent
+    install_root = resolved.parent.parent.parent
+    return (release_dir / MANIFEST_NAME).is_file() or (install_root / POINTER_NAME).is_file()
+
+
 def _mirror_root_for_db(target_db: Path) -> Path | None:
     resolved = target_db.resolve()
-    if resolved.name == BUNDLE_DB_NAME and resolved.parent.parent.name == "releases":
+    if resolved.name == BUNDLE_DB_NAME and resolved.parent.parent.name == WORK_DIR_NAME:
         root = resolved.parent.parent.parent
         if (root / POINTER_NAME).is_file():
             return root
@@ -330,8 +476,13 @@ def create_full_bundle(
     bundle_id: str,
     sanitize: bool = True,
     signing_key: bytes | None = None,
+    rotate_stream: bool = False,
 ) -> dict:
-    """Create a consistent SQLite Online Backup bundle with manifest and SHA-256 checksums."""
+    """Create a consistent SQLite Online Backup bundle with manifest and SHA-256 checksums.
+
+    Preserves the stream position from sync_state even when outbox was sanitized on an
+    installed mirror. Pass rotate_stream=True when promoting a copy into a new origin stream.
+    """
     if not bundle_id or "\0" in bundle_id or len(bundle_id) > 64:
         raise ValueError("invalid-bundle-id")
     if out_dir.exists() and any(out_dir.iterdir()):
@@ -351,13 +502,23 @@ def create_full_bundle(
             doc_count = snap.execute("SELECT count(*) FROM documents").fetchone()[0]
             generation = snap.execute("SELECT generation FROM state").fetchone()[0]
             tomb_seq = snap.execute("SELECT COALESCE(MAX(seq), 0) FROM tombstones").fetchone()[0]
-            outbox_seq = snap.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0]
-            sync_row = snap.execute("SELECT stream_id FROM sync_state WHERE singleton=1").fetchone()
+            local_outbox_seq = int(
+                snap.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0]
+            )
+            sync_row = snap.execute(
+                "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
+            ).fetchone()
             stream_id = str(sync_row["stream_id"])
+            synced_seq = int(sync_row["applied_seq"])
             licenses = [
                 r[0]
                 for r in snap.execute("SELECT DISTINCT license FROM documents ORDER BY license")
             ]
+        if rotate_stream:
+            stream_id = secrets.token_hex(16)
+            outbox_seq = 0 if sanitize else local_outbox_seq
+        else:
+            outbox_seq = max(local_outbox_seq, synced_seq)
         if sanitize:
             _sanitize_snapshot(dest_db)
         with database(dest_db, write=True) as snap:
@@ -466,7 +627,7 @@ def install_bundle(
     require_signature: bool = False,
     smoke_query: str | None = None,
 ) -> Path:
-    """Verify, copy into a versioned release dir and swap active pointer atomically."""
+    """Verify, store an immutable release, materialize a managed work copy and activate it."""
     manifest = verify_bundle(
         bundle_dir,
         expected_kind="full",
@@ -475,8 +636,7 @@ def install_bundle(
         smoke_query=smoke_query,
     )
     bundle_id = str(manifest["bundle_id"])
-    if not bundle_id or any(ch in bundle_id for ch in "/\\\0:."):
-        raise ValueError("invalid-bundle-id")
+    _validate_bundle_id(bundle_id)
 
     releases = install_root / "releases"
     releases.mkdir(parents=True, exist_ok=True)
@@ -484,9 +644,10 @@ def install_bundle(
     if target.exists():
         raise ValueError("bundle-already-installed")
 
-    existing_ledger, active_sync = _collect_authoritative_tombstones(install_root)
+    existing_ledger, active_sync, active_db = _collect_authoritative_tombstones(install_root)
     stage = Path(tempfile.mkdtemp(prefix=".sarchu-install-", dir=releases))
     activated_id = bundle_id
+    activated_manifest = manifest
     try:
         for rel in manifest["files"]:
             src = _safe_relpath(bundle_dir, rel)
@@ -503,27 +664,20 @@ def install_bundle(
         )
         stage_db = stage / BUNDLE_DB_NAME
         stage_tombs = _db_tombstones(stage_db)
-        stage_stream, stage_seq = _db_sync_state(stage_db)
+        _, stage_seq = _db_sync_state(stage_db)
         missing = {url: rec for url, rec in existing_ledger.items() if url not in stage_tombs}
         if missing:
-            target_seq = (
-                max(stage_seq, active_sync[1])
-                if active_sync is not None and active_sync[0] == stage_stream
-                else None
-            )
-            reconciled_id = _reconciled_bundle_id(bundle_id, missing, target_seq)
-            reconciled_target = releases / reconciled_id
-            if reconciled_target.exists():
-                raise ValueError("bundle-already-installed")
-            _reconcile_stage_with_tombstones(
+            reconciled_id, activated_manifest = _reconcile_stage_with_tombstones(
                 stage,
                 manifest,
                 missing,
-                reconciled_id=reconciled_id,
-                target_applied_seq=target_seq,
+                base_id=bundle_id,
+                active_db=active_db,
+                active_sync=active_sync,
                 signing_key=signing_key,
                 require_signature=require_signature,
             )
+            reconciled_target = releases / reconciled_id
             if smoke_query:
                 with database(stage_db) as snap:
                     retrieve(snap, Search(query=smoke_query))
@@ -531,17 +685,37 @@ def install_bundle(
             target = reconciled_target
             stage_tombs = _db_tombstones(stage_db)
             _, stage_seq = _db_sync_state(stage_db)
+            if target.exists():
+                verify_bundle(
+                    target,
+                    expected_kind="full",
+                    signing_key=signing_key,
+                    require_signature=require_signature,
+                    smoke_query=smoke_query,
+                )
+                rec_tombs = _db_tombstones(target / BUNDLE_DB_NAME)
+                if any(url not in rec_tombs for url in existing_ledger):
+                    raise ValueError("rollback-missing-tombstones")
+                _, stage_seq = _db_sync_state(target / BUNDLE_DB_NAME)
+                shutil.rmtree(stage, ignore_errors=True)
+            else:
+                stage.rename(target)
+        else:
+            stage.rename(target)
         merged_ledger = _merge_tombstones(existing_ledger, stage_tombs)
-        stage.rename(target)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
 
-    # Persist deletion ledger before swapping active pointer so crashes cannot drop tombstones.
-    _write_tombstone_ledger(install_root, merged_ledger)
-    _atomic_write_text(install_root / POINTER_NAME, f"{activated_id}\n")
-    _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{stage_seq}\n")
-    return target / BUNDLE_DB_NAME
+    work_slot, work_db = _prepare_work_db(install_root, activated_id, target, activated_manifest)
+    _activate_release(
+        install_root,
+        activated_id=activated_id,
+        work_slot=work_slot,
+        applied_seq=stage_seq,
+        ledger=merged_ledger,
+    )
+    return work_db
 
 
 def rollback_bundle(
@@ -551,9 +725,8 @@ def rollback_bundle(
     signing_key: bytes | None = None,
     require_signature: bool = False,
 ) -> Path:
-    """Switch active pointer back to a verified release reconciled against latest tombstones."""
-    if not bundle_id or any(ch in bundle_id for ch in "/\\\0:."):
-        raise ValueError("invalid-bundle-id")
+    """Switch active pointers back to a verified release reconciled against latest tombstones."""
+    _validate_bundle_id(bundle_id)
     releases = install_root / "releases"
     release_dir = releases / bundle_id
     if not release_dir.is_dir():
@@ -564,43 +737,24 @@ def rollback_bundle(
         signing_key=signing_key,
         require_signature=require_signature,
     )
-    ledger, active_sync = _collect_authoritative_tombstones(install_root)
+    ledger, active_sync, active_db = _collect_authoritative_tombstones(install_root)
     release_db = release_dir / BUNDLE_DB_NAME
     target_tombs = _db_tombstones(release_db)
-    target_stream, target_seq = _db_sync_state(release_db)
+    _, target_seq = _db_sync_state(release_db)
     missing = {url: rec for url, rec in ledger.items() if url not in target_tombs}
 
     if not missing:
-        _write_tombstone_ledger(install_root, _merge_tombstones(ledger, target_tombs))
-        _atomic_write_text(install_root / POINTER_NAME, f"{bundle_id}\n")
-        _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{target_seq}\n")
-        return release_db
+        work_slot, work_db = _prepare_work_db(install_root, bundle_id, release_dir, manifest)
+        _activate_release(
+            install_root,
+            activated_id=bundle_id,
+            work_slot=work_slot,
+            applied_seq=target_seq,
+            ledger=_merge_tombstones(ledger, target_tombs),
+        )
+        return work_db
 
     # Materialize a new immutable reconciled release so releases/<bundle_id> stays untouched.
-    next_seq = (
-        max(target_seq, active_sync[1])
-        if active_sync is not None and active_sync[0] == target_stream
-        else target_seq
-    )
-    reconciled_id = _reconciled_bundle_id(bundle_id, missing, next_seq)
-    reconciled_dir = releases / reconciled_id
-    if reconciled_dir.is_dir():
-        verify_bundle(
-            reconciled_dir,
-            expected_kind="full",
-            signing_key=signing_key,
-            require_signature=require_signature,
-        )
-        rec_db = reconciled_dir / BUNDLE_DB_NAME
-        rec_tombs = _db_tombstones(rec_db)
-        if any(url not in rec_tombs for url in ledger):
-            raise ValueError("rollback-missing-tombstones")
-        _, rec_seq = _db_sync_state(rec_db)
-        _write_tombstone_ledger(install_root, ledger)
-        _atomic_write_text(install_root / POINTER_NAME, f"{reconciled_id}\n")
-        _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{rec_seq}\n")
-        return rec_db
-
     stage = Path(tempfile.mkdtemp(prefix=".sarchu-rollback-", dir=releases))
     try:
         for rel in manifest["files"]:
@@ -609,25 +763,44 @@ def rollback_bundle(
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
         shutil.copy2(_safe_relpath(release_dir, MANIFEST_NAME), stage / MANIFEST_NAME)
-        _reconcile_stage_with_tombstones(
+        reconciled_id, rec_manifest = _reconcile_stage_with_tombstones(
             stage,
             manifest,
             missing,
-            reconciled_id=reconciled_id,
-            target_applied_seq=next_seq,
+            base_id=bundle_id,
+            active_db=active_db,
+            active_sync=active_sync,
             signing_key=signing_key,
             require_signature=require_signature,
         )
-        stage.rename(reconciled_dir)
+        reconciled_dir = releases / reconciled_id
+        if reconciled_dir.is_dir():
+            rec_manifest = verify_bundle(
+                reconciled_dir,
+                expected_kind="full",
+                signing_key=signing_key,
+                require_signature=require_signature,
+            )
+            rec_tombs = _db_tombstones(reconciled_dir / BUNDLE_DB_NAME)
+            if any(url not in rec_tombs for url in ledger):
+                raise ValueError("rollback-missing-tombstones")
+            shutil.rmtree(stage, ignore_errors=True)
+        else:
+            stage.rename(reconciled_dir)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
 
     _, rec_seq = _db_sync_state(reconciled_dir / BUNDLE_DB_NAME)
-    _write_tombstone_ledger(install_root, ledger)
-    _atomic_write_text(install_root / POINTER_NAME, f"{reconciled_id}\n")
-    _atomic_write_text(install_root / APPLIED_SEQ_NAME, f"{rec_seq}\n")
-    return reconciled_dir / BUNDLE_DB_NAME
+    work_slot, work_db = _prepare_work_db(install_root, reconciled_id, reconciled_dir, rec_manifest)
+    _activate_release(
+        install_root,
+        activated_id=reconciled_id,
+        work_slot=work_slot,
+        applied_seq=rec_seq,
+        ledger=ledger,
+    )
+    return work_db
 
 
 def active_bundle_db(install_root: Path) -> Path:
@@ -635,8 +808,22 @@ def active_bundle_db(install_root: Path) -> Path:
     if not pointer.is_file():
         raise ValueError("no-active-bundle")
     bundle_id = pointer.read_text(encoding="utf-8").strip()
-    if not bundle_id or any(ch in bundle_id for ch in "/\\\0:."):
-        raise ValueError("invalid-active-bundle")
+    _validate_bundle_id(bundle_id, "invalid-active-bundle")
+    work_pointer = install_root / ACTIVE_WORK_NAME
+    if work_pointer.exists():
+        if work_pointer.is_symlink() or not work_pointer.is_file():
+            raise ValueError("invalid-active-work")
+        slot = work_pointer.read_text(encoding="utf-8").strip()
+        _validate_bundle_id(slot, "invalid-active-work")
+        work_root = (install_root / WORK_DIR_NAME).resolve()
+        work_db = work_root / slot / BUNDLE_DB_NAME
+        if (
+            work_db.is_symlink()
+            or not work_db.is_file()
+            or work_root not in work_db.resolve().parents
+        ):
+            raise ValueError("missing-active-db")
+        return work_db
     db_path = install_root / "releases" / bundle_id / BUNDLE_DB_NAME
     if not db_path.is_file():
         raise ValueError("missing-active-db")
@@ -674,10 +861,15 @@ def create_delta_bundle(
         raise ValueError("output-dir-not-empty")
 
     with database(source_db) as src:
-        sync_row = src.execute("SELECT stream_id FROM sync_state WHERE singleton=1").fetchone()
+        sync_row = src.execute(
+            "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
+        ).fetchone()
         stream_id = str(sync_row["stream_id"])
+        synced_seq = int(sync_row["applied_seq"])
         min_seq = src.execute("SELECT MIN(seq) FROM outbox").fetchone()[0]
-        max_seq = src.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0]
+        max_seq = int(src.execute("SELECT COALESCE(MAX(seq), 0) FROM outbox").fetchone()[0])
+        if max_seq < synced_seq:
+            raise ValueError("delta-source-incomplete")
         if max_seq < base_seq:
             raise ValueError("base-seq-ahead")
         if min_seq is not None and base_seq > 0 and min_seq > base_seq + 1:
@@ -789,6 +981,8 @@ def apply_delta_bundle(
     if manifest["target_seq"] == manifest["base_seq"] and raw_lines:
         raise ValueError("invalid-delta-range")
 
+    if _is_immutable_release_db(target_db):
+        raise ValueError("immutable-release-db")
     mirror_root = _mirror_root_for_db(target_db)
     existing_ledger = _read_tombstone_ledger(mirror_root) if mirror_root is not None else {}
 

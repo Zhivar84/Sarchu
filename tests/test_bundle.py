@@ -344,3 +344,123 @@ def test_delta_replay_stale_pointer_atomicity_and_cross_stream_rejection(tmp_pat
     installed = install_bundle(tmp_path / "pre-del", mirror)
     with database(installed) as db:
         assert not retrieve(db, Search(query="Resurrect"))["items"]
+
+
+def test_reexport_multi_edit_delta_and_stream_rotation(tmp_path):
+    src = tmp_path / "src.sqlite3"
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "First"))
+    create_delta_bundle(src, tmp_path / "d01", bundle_id="d01", base_seq=0)
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Second"))
+        ingest(db, _doc("https://example.org/a", "Third"))
+    d03 = create_delta_bundle(src, tmp_path / "d03", bundle_id="d03", base_seq=0)
+    assert d03["records"] == 1 and d03["target_seq"] == 3
+
+    create_full_bundle(src, tmp_path / "cur", bundle_id="cur")
+    m1_db = install_bundle(tmp_path / "cur", tmp_path / "mirror1")
+    with database(m1_db) as db:
+        orig_stream, orig_seq = db.execute(
+            "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
+        ).fetchone()
+    assert orig_seq == 3
+
+    # A sanitized replica cannot masquerade as an origin exporting deltas for the old stream.
+    with pytest.raises(ValueError, match="delta-source-incomplete"):
+        create_delta_bundle(m1_db, tmp_path / "bad-export", bundle_id="bx", base_seq=0)
+
+    # Re-exporting keeps stream identity and position, rejecting both 0->1 and 0->3 replays.
+    relayed = create_full_bundle(m1_db, tmp_path / "relayed", bundle_id="relayed")
+    assert relayed["stream_id"] == orig_stream and relayed["outbox_seq"] == 3
+    m2_db = install_bundle(tmp_path / "relayed", tmp_path / "mirror2")
+    for old_dir, expected_err in (
+        (tmp_path / "d01", "delta-sequence-regression"),
+        (tmp_path / "d03", "delta-sequence-mismatch"),
+    ):
+        with pytest.raises(ValueError, match=expected_err):
+            apply_delta_bundle(m2_db, old_dir, expected_base_seq=0)
+    with database(m2_db) as db:
+        assert db.execute("SELECT title FROM documents").fetchone()[0] == "Third"
+        assert db.execute("SELECT applied_seq FROM sync_state").fetchone()[0] == 3
+
+    # Applying a multi-edit delta onto a base DB advances applied_seq to target_seq (3).
+    with database(tmp_path / "empty.sqlite3", write=True) as db:
+        with db:
+            db.execute(
+                "UPDATE sync_state SET stream_id=?, applied_seq=0 WHERE singleton=1",
+                (orig_stream,),
+            )
+    create_full_bundle(tmp_path / "empty.sqlite3", tmp_path / "base0", bundle_id="base0")
+    m3_db = install_bundle(tmp_path / "base0", tmp_path / "mirror3")
+    apply_delta_bundle(m3_db, tmp_path / "d03", expected_base_seq=0)
+    relayed3 = create_full_bundle(m3_db, tmp_path / "relayed3", bundle_id="relayed3")
+    assert relayed3["outbox_seq"] == 3
+    with pytest.raises(ValueError, match="delta-sequence-regression"):
+        apply_delta_bundle(m3_db, tmp_path / "d01", expected_base_seq=0)
+
+    # Promoting a replica with rotate_stream=True isolates it on a new stream_id.
+    promoted = create_full_bundle(
+        m1_db, tmp_path / "promoted", bundle_id="promoted", rotate_stream=True
+    )
+    assert promoted["stream_id"] != orig_stream and promoted["outbox_seq"] == 0
+    m4_db = install_bundle(tmp_path / "promoted", tmp_path / "mirror4")
+    with pytest.raises(ValueError, match="delta-stream-mismatch"):
+        apply_delta_bundle(m4_db, tmp_path / "d01", expected_base_seq=0)
+    with database(m4_db) as db:
+        assert db.execute("SELECT title FROM documents").fetchone()[0] == "Third"
+
+
+def test_intentional_rejections_keep_active_release_healthy_and_seq_truthful(tmp_path):
+    src, mirror = tmp_path / "src.sqlite3", tmp_path / "mirror"
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "First"))
+        ingest(db, _doc("https://example.org/b", "Withdrawn"))
+    create_full_bundle(src, tmp_path / "r1", bundle_id="r1")
+    work_r1 = install_bundle(tmp_path / "r1", mirror)
+    immutable_r1 = mirror / "releases" / "r1" / BUNDLE_DB_NAME
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "Second"))
+        delete(db, "https://example.org/b", reason="publisher-noindex")
+    create_delta_bundle(src, tmp_path / "d24", bundle_id="d24", base_seq=2)
+
+    # Writing a delta directly to releases/<id>/sarchu.sqlite3 is intentionally refused.
+    with pytest.raises(ValueError, match="immutable-release-db"):
+        apply_delta_bundle(immutable_r1, tmp_path / "d24", expected_base_seq=2)
+    verify_bundle(mirror / "releases" / "r1")
+    assert int((mirror / APPLIED_SEQ_NAME).read_text("utf-8").strip()) == 2
+    with database(active_bundle_db(mirror)) as db:
+        assert dict(db.execute("SELECT url, title FROM documents ORDER BY url")) == {
+            "https://example.org/a": "First",
+            "https://example.org/b": "Withdrawn",
+        }
+
+    # Deleting via delta on the managed working copy survives rollback to r1 without mutating r1.
+    apply_delta_bundle(work_r1, tmp_path / "d24", expected_base_seq=2)
+    create_full_bundle(src, tmp_path / "r2", bundle_id="r2")
+    install_bundle(tmp_path / "r2", mirror)
+    rolled = rollback_bundle(mirror, "r1")
+    verify_bundle(mirror / "releases" / "r1")
+    assert int((mirror / APPLIED_SEQ_NAME).read_text("utf-8").strip()) == 2
+    with database(rolled) as db:
+        assert dict(db.execute("SELECT url, title FROM documents ORDER BY url")) == {
+            "https://example.org/a": "First",
+        }
+
+    # Applying a delta built against r2 (seq 4) onto reconciled r1 (seq 2) fails closed.
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/c", "Later"))
+    create_delta_bundle(src, tmp_path / "d45", bundle_id="d45", base_seq=4)
+    with pytest.raises(ValueError, match="delta-sequence-mismatch"):
+        apply_delta_bundle(rolled, tmp_path / "d45", expected_base_seq=4)
+    assert int((mirror / APPLIED_SEQ_NAME).read_text("utf-8").strip()) == 2
+    with database(active_bundle_db(mirror)) as db:
+        assert dict(db.execute("SELECT url, title FROM documents ORDER BY url")) == {
+            "https://example.org/a": "First",
+        }
+
+    # Pruned outbox gap forces a full bundle instead of emitting an incomplete delta.
+    with database(src, write=True) as db, db:
+        db.execute("DELETE FROM outbox WHERE seq <= 3")
+    with pytest.raises(ValueError, match="delta-gap"):
+        create_delta_bundle(src, tmp_path / "gap", bundle_id="gap", base_seq=2)
