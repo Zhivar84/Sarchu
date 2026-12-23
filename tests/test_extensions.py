@@ -433,3 +433,16 @@ def test_hybrid_window_exact_100_vs_101_and_cursor_error_paths(tmp_path):
         lex_follow = req1.model_copy(update={"cursor": lex1["next_cursor"]})
         with pytest.raises(StaleCursor):
             hybrid_retrieve(db, lex_follow, embedder=OkEmbedder(), vector_index=idx)
+
+        # No-op remove_doc keeps the same index instance cursor valid for normal pagination.
+        stable_idx = VectorIndex(cfg)
+        stable_idx.add(ChunkVector(2, 1, 0, "v1", (1.0, 0.0)))
+        s1 = hybrid_retrieve(db, req1, embedder=OkEmbedder(), vector_index=stable_idx)
+        assert stable_idx.remove_doc(123456) == 0
+        s2 = hybrid_retrieve(
+            db,
+            req1.model_copy(update={"cursor": s1["next_cursor"]}),
+            embedder=OkEmbedder(),
+            vector_index=stable_idx,
+        )
+        assert s1["items"][0]["id"] != s2["items"][0]["id"]

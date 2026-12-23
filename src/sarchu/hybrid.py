@@ -11,6 +11,7 @@ import math
 import re
 import sqlite3
 import time
+import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -87,6 +88,7 @@ class VectorIndex:
     def __init__(self, config: VectorConfig) -> None:
         self.config = config
         self._items: list[ChunkVector] = []
+        self._instance_id: str = uuid.uuid4().hex
         self._mutation_version: int = 0
 
     def add(self, item: ChunkVector) -> None:
@@ -217,6 +219,7 @@ def _hybrid_signature(embedder: Embedder, vector_index: VectorIndex, rrf_k: int)
             embedder.config.dimension,
             embedder.config.version,
             vector_index.config.version,
+            vector_index._instance_id,
             vector_index._mutation_version,
             rrf_k,
         ],
