@@ -1003,6 +1003,8 @@ class ResilientProviderRunner:
                 b_cost = budget.cost_cents_used if budget is not None else 0
                 eff_calls = max(p_calls, b_calls)
                 eff_cost = max(p_cost, b_cost)
+                if policy.provider_id.casefold() == "brave" and policy.cost_per_call_cents <= 0:
+                    return "live-cost-unknown"
                 if eff_calls >= policy.daily_call_limit:
                     return "live-quota-exhausted"
                 if eff_cost + policy.cost_per_call_cents > policy.daily_cost_cents_limit:
@@ -1367,9 +1369,11 @@ class OnlineConfig:
     provider_ids: tuple[str, ...] = ()
     daily_call_limit: int = 50
     daily_cost_cents_limit: int = 0
+    brave_cost_cents: int | None = None
     timeout_seconds: float = 5.0
     allow_storage: bool = False
     persist_index: bool = False
+    allow_record_gaps: bool = False
     max_retries: int = 1
     cache_ttl_seconds: float = 300.0
     providers_override: tuple[tuple[LiveSearchProvider, ProviderPolicy], ...] | None = None
@@ -1401,6 +1405,11 @@ def load_online_config_from_env() -> OnlineConfig:
     ]
     allow_storage = _env_bool("SARCHU_ONLINE_ALLOW_STORAGE")
     persist_index = allow_storage and _env_bool("SARCHU_ONLINE_PERSIST_INDEX")
+    allow_record_gaps = _env_bool("SARCHU_ONLINE_RECORD_GAPS")
+    raw_brave_cost = os.getenv("SARCHU_BRAVE_COST_CENTS", "").strip()
+    brave_cost: int | None = None
+    if raw_brave_cost.isdecimal() and int(raw_brave_cost) > 0:
+        brave_cost = min(10000, int(raw_brave_cost))
     return OnlineConfig(
         enabled=bool(raw_ids),
         provider_ids=tuple(dict.fromkeys(raw_ids)),
@@ -1408,8 +1417,10 @@ def load_online_config_from_env() -> OnlineConfig:
         daily_cost_cents_limit=_env_int(
             "SARCHU_ONLINE_DAILY_COST_CENTS_LIMIT", 0, minimum=0, maximum=100000
         ),
+        brave_cost_cents=brave_cost,
         allow_storage=allow_storage,
         persist_index=persist_index,
+        allow_record_gaps=allow_record_gaps,
     )
 
 
@@ -1427,6 +1438,7 @@ def build_online_providers(
         prov: LiveSearchProvider | None = None
         endpoint = ""
         storage_ok = False
+        cost_cents = 0
         if pid.startswith("wikipedia:"):
             lang = pid.split(":", 1)[1]
             if re.fullmatch(r"[a-z]{2,3}", lang):
@@ -1458,9 +1470,17 @@ def build_online_providers(
             endpoint = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
             storage_ok = True
         elif pid == "brave" and os.getenv("BRAVE_SEARCH_API_KEY", "").strip():
+            # Never enable paid Brave without explicit per-call price and sufficient budget.
+            if (
+                config.brave_cost_cents is None
+                or config.brave_cost_cents <= 0
+                or config.daily_cost_cents_limit < config.brave_cost_cents
+            ):
+                continue
             prov = BraveSearchProvider()
             endpoint = "https://api.search.brave.com/res/v1/web/search"
             storage_ok = False
+            cost_cents = config.brave_cost_cents
         if prov is None:
             continue
         policy = ProviderPolicy(
@@ -1469,7 +1489,7 @@ def build_online_providers(
             enabled=True,
             daily_call_limit=config.daily_call_limit,
             daily_cost_cents_limit=config.daily_cost_cents_limit,
-            cost_per_call_cents=0,
+            cost_per_call_cents=cost_cents,
             timeout_seconds=config.timeout_seconds,
             allow_storage=bool(config.allow_storage and storage_ok),
             max_retries=config.max_retries,
