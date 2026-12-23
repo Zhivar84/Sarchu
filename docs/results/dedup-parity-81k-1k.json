@@ -1,0 +1,50 @@
+{
+  "initial": 81722,
+  "stages": [
+    {
+      "processed": 100,
+      "elapsed_s": 5.563,
+      "crawl_cpu_s": 1.234,
+      "added": 100,
+      "crawler_peak_mib": null,
+      "http_p95_ms": 16.0
+    },
+    {
+      "processed": 500,
+      "elapsed_s": 16.563,
+      "crawl_cpu_s": 4.297,
+      "added": 500,
+      "crawler_peak_mib": null,
+      "http_p95_ms": 16.0
+    },
+    {
+      "processed": 1000,
+      "elapsed_s": 29.328,
+      "crawl_cpu_s": 8.281,
+      "added": 1000,
+      "crawler_peak_mib": null,
+      "http_p95_ms": 16.0
+    }
+  ],
+  "outcomes": {
+    "ok": 1000
+  },
+  "http": {
+    "requests": 139,
+    "errors": {},
+    "results": {
+      "empty": 24,
+      "hits": 115
+    },
+    "p50_ms": 0.0,
+    "p95_ms": 16.0,
+    "p99_ms": 16.0,
+    "max_ms": 16.00000000325963
+  },
+  "server_peak_mib": null,
+  "integrity": "ok",
+  "queue": {
+    "done": 1000
+  },
+  "db_bytes": 121344000
+}
