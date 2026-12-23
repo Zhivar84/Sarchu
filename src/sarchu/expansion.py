@@ -1,0 +1,280 @@
+"""Self-expanding index pipeline turning privacy-safe gaps into vetted records (P4).
+
+Pipeline:
+  Gap signal (aggregated topic_key, NO raw user query without consent)
+  -> Source discovery (registered strictly as 'unverified')
+  -> Permission & license check (storable=True + license required)
+  -> Extract / Validate / Deduplicate (canonical URL + content_digest)
+  -> Classify (domain category & topic labels)
+  -> Index (documents + document_meta)
+  -> Schedule next refresh timestamp
+"""
+
+import json
+import sqlite3
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .extract import content_digest
+from .providers import (
+    LiveSearchProvider,
+    ProviderBudget,
+    ProviderPolicy,
+    ResilientProviderRunner,
+)
+from .resources import ResourceProfile, evaluate_resource_pressure, sample_system_resources
+from .sources_registry import infer_category, register_discovered_source
+from .store import Document, canonical, origin_of, upsert
+from .text import normalize
+
+
+def _utc_iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_expansion_gap(
+    db: sqlite3.Connection,
+    topic_key: str,
+    *,
+    lang: str = "und",
+    consent: bool = False,
+    reason: str = "low-quality",
+    now: float | None = None,
+) -> bool:
+    """Record an aggregated non-personal gap signal; refuse raw long queries without consent."""
+    cleaned = normalize(topic_key)
+    if not cleaned:
+        return False
+    tokens = cleaned.split()
+    # Without explicit consent, only keep bounded 1-4 term topic aggregates (no raw user sentences).
+    if not consent and (len(tokens) > 4 or len(cleaned) > 64):
+        return False
+    key = " ".join(tokens[:8])[:128]
+    clean_lang = lang.strip().casefold()
+    if (
+        len(clean_lang) < 2
+        or len(clean_lang) > 3
+        or not clean_lang.isascii()
+        or not clean_lang.isalpha()
+    ):
+        clean_lang = "und"
+    ts_iso = _utc_iso(time.time() if now is None else float(now))
+    with db:
+        db.execute(
+            """INSERT INTO expansion_jobs(
+                 topic_key, lang, deficit_count, status, last_reason, created_at, updated_at
+               ) VALUES(?, ?, 1, 'pending', ?, ?, ?)
+               ON CONFLICT(topic_key) DO UPDATE SET
+                 deficit_count=expansion_jobs.deficit_count+1,
+                 status=CASE WHEN expansion_jobs.status='done' THEN 'pending' ELSE expansion_jobs.status END,
+                 last_reason=excluded.last_reason,
+                 updated_at=excluded.updated_at""",
+            (key, clean_lang, reason[:64], ts_iso, ts_iso),
+        )
+    return True
+
+
+def run_expansion_pipeline(
+    db: sqlite3.Connection,
+    *,
+    providers: list[tuple[LiveSearchProvider, ProviderPolicy]],
+    runner: ResilientProviderRunner | None = None,
+    budget: ProviderBudget | None = None,
+    db_path: Path | None = None,
+    profile: ResourceProfile | None = None,
+    max_jobs: int = 3,
+    allow_full_text: bool = False,
+    allow_metadata: bool = True,
+    refresh_interval_seconds: float = 86400.0 * 7,
+    consent: bool = True,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Process pending expansion jobs strictly respecting licenses and storage pressure."""
+    ts = time.time() if now is None else float(now)
+    if profile is not None and db_path is not None:
+        pressure = evaluate_resource_pressure(profile, sample_system_resources(db_path))
+        if not pressure["allow_ingest"] or pressure["pause_crawl"]:
+            return {
+                "paused": True,
+                "reason": ",".join(pressure["reasons"]) or "resource-pressure",
+                "jobs_processed": 0,
+                "indexed": 0,
+                "skipped_license": 0,
+                "duplicates": 0,
+                "discovered_sources": 0,
+            }
+
+    if not providers:
+        return {
+            "paused": False,
+            "jobs_processed": 0,
+            "indexed": 0,
+            "skipped_license": 0,
+            "duplicates": 0,
+            "discovered_sources": 0,
+        }
+
+    exec_runner = runner or ResilientProviderRunner()
+    jobs = db.execute(
+        """SELECT id, topic_key, lang FROM expansion_jobs
+           WHERE status='pending' ORDER BY deficit_count DESC, id ASC LIMIT ?""",
+        (max(1, max_jobs),),
+    ).fetchall()
+
+    existing_digests = {
+        content_digest(str(r[0]))
+        for r in db.execute("SELECT body FROM documents WHERE length(body) > 0 LIMIT 2000")
+    }
+    stats = {
+        "paused": False,
+        "jobs_processed": 0,
+        "indexed": 0,
+        "skipped_license": 0,
+        "duplicates": 0,
+        "discovered_sources": 0,
+    }
+    for job in jobs:
+        jid = int(job["id"])
+        topic_key = str(job["topic_key"])
+        with db:
+            db.execute(
+                "UPDATE expansion_jobs SET status='running', updated_at=? WHERE id=?",
+                (_utc_iso(ts), jid),
+            )
+        job_ok = False
+        last_err = ""
+        for prov, policy in providers:
+            if not policy.enabled:
+                continue
+            res = exec_runner.execute(
+                topic_key,
+                consent=consent,
+                provider=prov,
+                policy=policy,
+                budget=budget,
+                db=db,
+                now=ts,
+            )
+            if res["degraded"]:
+                last_err = ",".join(res["degraded"])
+                continue
+            job_ok = True
+            for item in res["live_items"]:
+                try:
+                    url = canonical(str(item["url"]))
+                    origin = origin_of(url)
+                except ValueError:
+                    continue
+                category = infer_category(f"{item.get('title', '')} {item.get('snippet', '')}")
+                lang = str(item.get("lang") or job["lang"] or "en")
+                if lang == "und" or len(lang) not in (2, 3):
+                    lang = "en"
+                if register_discovered_source(
+                    db,
+                    origin,
+                    category=category,
+                    lang=lang,
+                    license_hint=str(item.get("license", "")),
+                    discovered_from=f"expansion:{prov.provider_id}",
+                ):
+                    stats["discovered_sources"] += 1
+
+                # Enforce strict storage licensing: non-storable results NEVER enter the index.
+                if not item.get("storable") or not policy.allow_storage or not item.get("license"):
+                    stats["skipped_license"] += 1
+                    continue
+
+                raw_text = str(item.get("snippet", "")).strip()
+                raw_level = str(item.get("content_level", "metadata"))
+                if allow_full_text and raw_level == "full_text" and raw_text:
+                    level = "full_text"
+                    text = raw_text
+                elif raw_level in ("abstract", "full_text") and raw_text:
+                    level = "abstract"
+                    text = raw_text
+                elif allow_metadata:
+                    level = "metadata"
+                    text = ""
+                else:
+                    stats["skipped_license"] += 1
+                    continue
+
+                if text:
+                    digest = content_digest(text)
+                    if digest in existing_digests:
+                        stats["duplicates"] += 1
+                        continue
+                    existing_digests.add(digest)
+
+                topics = list(dict.fromkeys([category, *(item.get("topics") or [])]))[:24]
+                try:
+                    doc = Document(
+                        url=url,
+                        title=str(item["title"])[:512],
+                        lang=lang,
+                        kind="article",
+                        content_level=level,  # type: ignore[arg-type]
+                        license=str(item["license"])[:256],
+                        text=text,
+                        topics=topics,
+                        fetched_at=_utc_iso(ts),
+                        published_at=item.get("published_at"),
+                        doi=item.get("doi"),
+                    )
+                except ValueError:
+                    continue
+
+                with db:
+                    outcome = upsert(db, doc)
+                    if outcome in ("inserted", "updated"):
+                        row = db.execute(
+                            "SELECT id FROM documents WHERE url=?", (doc.url,)
+                        ).fetchone()
+                        if row is not None:
+                            doc_id = int(row[0])
+                            q_score = (
+                                0.7
+                                if level == "abstract"
+                                else 0.9
+                                if level == "full_text"
+                                else 0.35
+                            )
+                            db.execute(
+                                """INSERT INTO document_meta(
+                                     doc_id, author, source_name, updated_at, quality_score,
+                                     next_refresh_at, entity_refs
+                                   ) VALUES(?,?,?,?,?,?,?)
+                                   ON CONFLICT(doc_id) DO UPDATE SET
+                                     author=excluded.author,
+                                     source_name=excluded.source_name,
+                                     updated_at=excluded.updated_at,
+                                     quality_score=excluded.quality_score,
+                                     next_refresh_at=excluded.next_refresh_at""",
+                                (
+                                    doc_id,
+                                    item.get("author"),
+                                    str(item.get("source_name") or prov.provider_id)[:128],
+                                    _utc_iso(ts),
+                                    q_score,
+                                    ts + refresh_interval_seconds,
+                                    json.dumps([], ensure_ascii=False),
+                                ),
+                            )
+                        stats["indexed"] += 1
+                    elif outcome == "blocked":
+                        stats["skipped_license"] += 1
+
+        with db:
+            db.execute(
+                "UPDATE expansion_jobs SET status=?, last_reason=?, updated_at=? WHERE id=?",
+                (
+                    "done" if job_ok else "failed",
+                    "" if job_ok else (last_err or "no-enabled-provider")[:64],
+                    _utc_iso(ts),
+                    jid,
+                ),
+            )
+        stats["jobs_processed"] += 1
+    return stats
