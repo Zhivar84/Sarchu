@@ -10,10 +10,12 @@ import asyncio
 import json
 import math
 import sqlite3
+import sys
 import threading
 import time
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,6 +88,25 @@ def recover_crawler(db: sqlite3.Connection, *, now: float | None = None) -> dict
 _SigKey = tuple[int, int, str]  # (doc_id, revision, row_digest)
 
 
+def _bitmap_bits(count: int) -> int:
+    return 65536 if count > 4096 else 4096
+
+
+def _bitmap(shingles: frozenset[int], bits: int) -> int:
+    data = bytearray(bits // 8)
+    for value in shingles:
+        slot = value & (bits - 1)
+        data[slot >> 3] |= 1 << (slot & 7)
+    return int.from_bytes(data, "little")
+
+
+def _could_match(a: int, b: int, na: int, nb: int, threshold: float) -> bool:
+    # Each occupied slot absent on the other side proves at least one
+    # non-shared shingle. Collisions only weaken this upper bound.
+    overlap = min(na - (a & ~b).bit_count(), nb - (b & ~a).bit_count())
+    return overlap / (na + nb - overlap) >= threshold
+
+
 @dataclass(frozen=True)
 class _EntryMeta:
     url: str
@@ -93,10 +114,12 @@ class _EntryMeta:
     lang: str
     digest: str
     shingle_count: int
+    bitmap: int
 
 
 @dataclass
 class _WindowIndex:
+    sync_lock: threading.Lock = field(default_factory=threading.Lock)
     entries: OrderedDict[_SigKey, _EntryMeta] = field(default_factory=OrderedDict)
     by_canonical: dict[str, set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
     by_lang_digest: dict[tuple[str, str], set[_SigKey]] = field(
@@ -160,6 +183,11 @@ class SignatureCache:
                 "entries": sum(len(w.entries) for w in self._windows.values()),
                 "retained_docs": sum(len(w.retained_shingles) for w in self._windows.values()),
                 "disk_fallback_docs": fallback,
+                "bitmap_bytes": sum(
+                    sys.getsizeof(m.bitmap)
+                    for w in self._windows.values()
+                    for m in w.entries.values()
+                ),
                 "stored_signature_shingles": stored,
                 "inverted_index_shingles": indexed,
                 "total_shingles": indexed,
@@ -255,9 +283,27 @@ class SignatureCache:
         else:
             win.disk_fallback_by_lang[meta.lang].add(key)
 
-    def _sync_window(self, db: sqlite3.Connection, *, limit: int) -> _WindowIndex:
-        eff_limit = max(1, min(int(limit), self._max_entries))
+    @contextmanager
+    def _sync_window(self, db: sqlite3.Connection, *, limit: int) -> Iterator[_WindowIndex]:
         db_key = self._db_key(db)
+        with self._lock:
+            win = self._windows.get(db_key)
+            if win is None:
+                win = _WindowIndex()
+                if db_key:  # Never share in-memory DBs by path.
+                    self._windows[db_key] = win
+                    while len(self._windows) > self._max_databases:
+                        self._windows.popitem(last=False)
+            else:
+                self._windows.move_to_end(db_key)
+        # Keep readers of this window from seeing partial updates. Never
+        # wait for this lock while holding the global cache lock.
+        with win.sync_lock:
+            self._refresh(db, win, limit)
+            yield win
+
+    def _refresh(self, db: sqlite3.Connection, win: _WindowIndex, limit: int) -> None:
+        eff_limit = max(1, min(int(limit), self._max_entries))
         # Preserve EXACT reference window semantics: take the newest `limit` rows FIRST
         # (including metadata rows), then skip rows without text.
         rows = db.execute(
@@ -275,69 +321,47 @@ class SignatureCache:
             row_meta[key] = (str(row["url"]), str(row["lang"]))
 
         with self._lock:
-            if not db_key:
-                # In-memory DBs are not safely sharable across connections by path.
-                win = _WindowIndex()
-                missing = active_keys
-            else:
-                existing_win = self._windows.get(db_key)
-                if existing_win is None:
-                    existing_win = _WindowIndex()
-                    self._windows[db_key] = existing_win
-                    while len(self._windows) > self._max_databases:
-                        self._windows.popitem(last=False)
+            active_set = set(active_keys)
+            for stale_key in [k for k in win.entries if k not in active_set]:
+                self._evict_key(win, stale_key)
+            missing = []
+            for key in active_keys:
+                if key in win.entries:
+                    self.hits += 1
                 else:
-                    self._windows.move_to_end(db_key)
-                win = existing_win
-                active_set = set(active_keys)
-                for stale_key in [k for k in win.entries if k not in active_set]:
-                    self._evict_key(win, stale_key)
-                missing = []
-                for key in active_keys:
-                    if key in win.entries:
-                        self.hits += 1
-                    else:
-                        missing.append(key)
+                    missing.append(key)
 
-        if missing:
-            computed: list[tuple[_SigKey, _EntryMeta, frozenset[int]]] = []
-            for key in missing:
-                doc_id, rev, row_digest = key
-                body_row = db.execute(
-                    "SELECT body FROM documents WHERE id=? AND revision=? AND digest=?",
-                    (doc_id, rev, row_digest),
-                ).fetchone()
-                if body_row is None:
-                    continue
-                body = str(body_row[0])
-                if not body:
-                    continue
-                url, lang = row_meta[key]
-                sh = build_shingles(body)
-                meta = _EntryMeta(
-                    url=url,
-                    canonical_url=url,
-                    lang=lang,
-                    digest=content_digest(body),
-                    shingle_count=len(sh),
-                )
-                computed.append((key, meta, sh))
+        # Insert oldest first. Discard oversized sets before building the next.
+        for key in reversed(missing):
+            doc_id, rev, row_digest = key
+            body_row = db.execute(
+                "SELECT body FROM documents WHERE id=? AND revision=? AND digest=?",
+                (doc_id, rev, row_digest),
+            ).fetchone()
+            if body_row is None:
+                continue
+            body = str(body_row[0])
+            if not body:
+                continue
+            url, lang = row_meta[key]
+            sh = build_shingles(body)
+            meta = _EntryMeta(
+                url=url,
+                canonical_url=url,
+                lang=lang,
+                digest=content_digest(body),
+                shingle_count=len(sh),
+                bitmap=_bitmap(sh, _bitmap_bits(len(sh))),
+            )
             with self._lock:
-                self.misses += len(computed)
-                # Insert oldest-first so newer documents stay warmest in RAM/inverted index.
-                for key, meta, sh in reversed(computed):
-                    if key not in win.entries:
-                        self._add_entry(win, key, meta, sh)
-                while len(win.entries) > self._max_entries:
-                    oldest = next(iter(win.entries))
-                    self._evict_key(win, oldest)
-        return win
+                self.misses += 1
+                self._add_entry(win, key, meta, sh)
+            del sh
 
     def get_signatures(
         self, db: sqlite3.Connection, *, limit: int = 500
     ) -> list[ExistingSignature]:
-        win = self._sync_window(db, limit=limit)
-        with self._lock:
+        with self._sync_window(db, limit=limit) as win:
             snapshot = [
                 (key, meta, win.retained_shingles.get(key))
                 for key, meta in reversed(win.entries.items())
@@ -376,7 +400,6 @@ class SignatureCache:
         min_near_tokens: int = 20,
     ) -> DuplicateMatch:
         """Match `page` against cached signatures with exact reference parity."""
-        win = self._sync_window(db, limit=limit)
         from .text import normalize
 
         token_count = len(normalize(page.text).split())
@@ -385,7 +408,7 @@ class SignatureCache:
         best_url: str | None = None
         best_id = -1
         fallback_candidates: list[tuple[_SigKey, _EntryMeta]] = []
-        with self._lock:
+        with self._sync_window(db, limit=limit) as win:
             canon_keys = win.by_canonical.get(page.canonical_url)
             if canon_keys:
                 newest = max(canon_keys, key=lambda k: k[0])
@@ -434,7 +457,13 @@ class SignatureCache:
                     fallback_candidates.append((key, meta))
 
         # Staged single-row SQLite fallback outside lock; never retains large sets in RAM.
+        probes: dict[int, int] = {}
         for key, meta in fallback_candidates:
+            bits = _bitmap_bits(meta.shingle_count)
+            if bits not in probes:
+                probes[bits] = _bitmap(page.shingles, bits)
+            if not _could_match(probes[bits], meta.bitmap, la, meta.shingle_count, near_threshold):
+                continue
             doc_id, rev, row_digest = key
             row = db.execute(
                 "SELECT body FROM documents WHERE id=? AND revision=? AND digest=?",

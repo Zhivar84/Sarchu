@@ -296,3 +296,123 @@ def test_crawler_uses_cache_and_blocks_noindex_and_repost(tmp_path):
         assert db.execute(
             "SELECT 1 FROM tombstones WHERE url=?", (f"{origin}/p3-noindex",)
         ).fetchone()
+
+
+def _long_doc(i, body):
+    return Document(
+        url=f"https://long.example/{i}",
+        title=f"Doc {i}",
+        lang="en",
+        content_level="full_text" if body else "metadata",
+        text=body,
+        license="CC0",
+    )
+
+
+def test_bitmap_threshold_ties_and_revision_invalidation(tmp_path):
+    # 24 words yield 20 shingles, all present in the 25-shingle probe.
+    base = " ".join(f"word{i}" for i in range(24))
+    unrelated = " ".join(f"other{i}" for i in range(24))
+    probe = _page("https://mirror.example/new", base + " one two three four five")
+    cache = SignatureCache(max_indexed_shingles_per_doc=8)
+    with database(tmp_path / "boundary.db", write=True) as db:
+        with db:
+            for i, body in enumerate([base, unrelated, base, ""]):
+                upsert(db, _long_doc(i, body))
+        expected = classify_duplicate(probe, _reference_existing(db))
+        assert expected.kind == "near" and expected.similarity == 0.8
+        assert expected.matched_url == _long_doc(2, base).url
+        assert cache.classify(db, probe) == expected
+        assert cache.stats()["disk_fallback_reads"] == 2
+        assert cache.classify(db, probe, near_threshold=0.8001).kind == "unique"
+        with db:
+            upsert(db, _long_doc(2, unrelated))
+        assert cache.classify(db, probe) == classify_duplicate(probe, _reference_existing(db))
+        delete(db, _long_doc(0, base).url, reason="noindex")
+        before = cache.stats()["disk_fallback_reads"]
+        assert cache.classify(db, probe).kind == "unique"
+        assert cache.stats()["disk_fallback_reads"] == before
+
+
+def test_cold_refresh_releases_oversized_sets_incrementally(tmp_path, monkeypatch):
+    import weakref
+
+    import sarchu.crawler as crawler
+
+    live = []
+
+    def track(body):
+        result = build_shingles(body)
+        live[:] = [ref for ref in live if ref() is not None]
+        live.append(weakref.ref(result))
+        assert len(live) <= 2
+        return result
+
+    cache = SignatureCache(max_indexed_shingles_per_doc=8)
+    with database(tmp_path / "stream.db", write=True) as db:
+        with db:
+            for i in range(25):
+                body = " ".join(f"word{i}x{j}" for j in range(90))
+                upsert(db, _long_doc(i, body))
+        monkeypatch.setattr(crawler, "build_shingles", track)
+        assert cache.classify(db, _page("https://mirror.example/new", body)).kind == "exact"
+        stats = cache.stats()
+        assert stats["disk_fallback_docs"] == 25
+        assert stats["stored_signature_shingles"] == 0
+        assert 0 < stats["bitmap_bytes"] < 25 * 1024
+        cache.reset()
+        assert cache.stats()["bitmap_bytes"] == 0
+
+
+def test_bitmap_collisions_never_exclude_qualifying_pairs():
+    from sarchu.crawler import _bitmap, _could_match
+
+    # Deliberately force collisions using just eight slots.
+    for count in range(1, 50):
+        left = frozenset(range(count))
+        for shift in range(count):
+            right = frozenset(range(shift, count + shift + 1))
+            threshold = len(left & right) / len(left | right)
+            assert _could_match(
+                _bitmap(left, 8), _bitmap(right, 8), len(left), len(right), threshold
+            )
+
+
+def test_refresh_does_not_block_an_independent_database(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import sarchu.crawler as crawler
+
+    cache = SignatureCache(max_indexed_shingles_per_doc=8)
+    started, resume = Event(), Event()
+    paths = [tmp_path / f"source{i}.db" for i in range(2)]
+    bodies = [" ".join(f"doc{i}term{j}" for j in range(40)) for i in range(2)]
+    for i, path in enumerate(paths):
+        with database(path, write=True) as db, db:
+            upsert(db, _long_doc(i, bodies[i]))
+
+    def pause_first(body):
+        if body == bodies[0]:
+            started.set()
+            assert resume.wait(15)
+        return build_shingles(body)
+
+    def check(i):
+        with database(paths[i]) as db:
+            probe = _page("https://mirror.example/new", bodies[i])
+            return cache.classify(db, probe)
+
+    monkeypatch.setattr(crawler, "build_shingles", pause_first)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(check, 0)
+        try:
+            assert started.wait(5)
+            same = pool.submit(check, 0)
+            independent = pool.submit(check, 1)
+            assert independent.result(timeout=5).matched_url == _long_doc(1, bodies[1]).url
+        finally:
+            resume.set()
+        assert first.result().kind == "exact"
+        assert first.result() == same.result()
+        assert cache.stats()["misses"] == 2
