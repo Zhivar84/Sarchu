@@ -114,12 +114,22 @@ function renderResult(data,op) {
     report.append(element("p","نتیجه‌ای با همهٔ واژه‌ها پیدا نشد. این نتایج با بخشی از پرسش شما مرتبط‌اند."));
     report.append(button("فقط با همهٔ واژه‌ها",()=>navigate({...state,strict:true,cursor:null}),"tag"));
   }
-  if(!data.items.length){
+  const shownUrls=new Set(data.items.map(d=>d.source_url||d.url).filter(Boolean));
+  const extraLive=(data.live_items||[]).filter(d=>{const u=d.url||d.source_url;return u && !shownUrls.has(u)});
+  if(!data.items.length && !extraLive.length){
     if(state.strict) pages.append(button("نمایش نتایج نزدیک",()=>navigate({...state,strict:false,cursor:null})));
     list.append(element("h2","نتیجه‌ای پیدا نشد."),element("p","عبارت کوتاه‌تری وارد کن یا فیلترها را بردار."));
     if(state.language||state.kind||state.offline) pages.append(button("برداشتن فیلترها",()=>navigate({...state,language:"",kind:"",offline:false,cursor:null})));
   }
   for(const doc of data.items) list.append(card(doc));
+  if(extraLive.length){
+    const box=element("section",undefined,"live-supplement");
+    box.id="live-supplement";
+    box.append(element("h2","نتایج مکمل آنلاین"));
+    box.append(element("small","این نتایج موقت هستند و ترتیب یا صفحه‌بندی محلی را تغییر نمی‌دهند."));
+    for(const doc of extraLive) box.append(card(doc));
+    list.append(box);
+  }
   if(pageCursor) pages.append(button("صفحهٔ بعد ←",()=>navigate({...state,cursor:pageCursor})));
   if(data.truncated) pages.append(element("small","۱۰۰ نتیجهٔ اول نمایش داده شد. جست‌وجو را دقیق‌تر کن."));
   const suggestions=$("#suggestions");

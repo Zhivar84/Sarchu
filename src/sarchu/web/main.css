@@ -55,6 +55,8 @@ select{max-width:175px}
 .title:hover{text-decoration:underline}
 .meta{color:var(--muted);font-size:.82rem;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .live-badge{font-size:.75rem;padding:1px 8px;border-radius:12px;background:var(--soft);color:var(--green);font-weight:600}
+.live-supplement{margin-top:22px;padding:14px 18px;border:1px solid var(--line);border-radius:14px;background:#f4f8f4}
+.live-supplement h2{margin-bottom:2px}
 .consent-label{font-size:.82rem;color:var(--muted)}
 .hit p{font-size:.96rem;line-height:1.95;color:#334441;text-align:start;white-space:pre-line}
 aside{background:white;border:1px solid var(--line);padding:16px 20px;border-radius:16px;align-self:start}
