@@ -534,6 +534,33 @@ def _is_immutable_release_db(target_db: Path) -> bool:
     return (release_dir / MANIFEST_NAME).is_file() or (install_root / POINTER_NAME).is_file()
 
 
+def _validate_mirror_target_pointers(mirror_root: Path, target_db: Path) -> dict | None:
+    """Verify target_db is the active managed working DB and its pointers are consistent."""
+    state = _read_active_state(mirror_root)
+    if state is not None:
+        bundle_id = str(state["bundle_id"])
+        work_slot = str(state["work_slot"])
+        pointer = mirror_root / POINTER_NAME
+        if pointer.exists():
+            if pointer.is_symlink() or not pointer.is_file():
+                raise ValueError("incomplete-activation")
+            if pointer.read_text(encoding="utf-8").strip() != bundle_id:
+                raise ValueError("incomplete-activation")
+        work_pointer = mirror_root / ACTIVE_WORK_NAME
+        if work_pointer.exists():
+            if work_pointer.is_symlink() or not work_pointer.is_file():
+                raise ValueError("incomplete-activation")
+            if work_pointer.read_text(encoding="utf-8").strip() != work_slot:
+                raise ValueError("incomplete-activation")
+        expected_db = _resolve_work_db(mirror_root, work_slot)
+        if expected_db.resolve() != target_db.resolve():
+            raise ValueError("inactive-work-db")
+        return state
+    if active_bundle_db(mirror_root).resolve() != target_db.resolve():
+        raise ValueError("inactive-work-db")
+    return None
+
+
 def _mirror_root_for_db(target_db: Path) -> Path | None:
     resolved = target_db.resolve()
     if resolved.name == BUNDLE_DB_NAME and resolved.parent.parent.name == WORK_DIR_NAME:
@@ -1101,9 +1128,12 @@ def apply_delta_bundle(
     mirror_root = _mirror_root_for_db(target_db)
     existing_ledger = _read_tombstone_ledger(mirror_root) if mirror_root is not None else {}
 
+    mirror_state: dict | None = None
     with database(target_db, write=True) as db:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            if mirror_root is not None:
+                mirror_state = _validate_mirror_target_pointers(mirror_root, target_db)
             sync_row = db.execute(
                 "SELECT stream_id, applied_seq FROM sync_state WHERE singleton=1"
             ).fetchone()
@@ -1111,6 +1141,13 @@ def apply_delta_bundle(
                 raise ValueError("missing-sync-state")
             db_stream_id = str(sync_row["stream_id"])
             db_applied_seq = int(sync_row["applied_seq"])
+            if mirror_state is not None:
+                expected_stream = mirror_state.get("stream_id")
+                if expected_stream is not None and db_stream_id != expected_stream:
+                    raise ValueError("active-stream-mismatch")
+                expected_seq = mirror_state.get("applied_seq")
+                if expected_seq is not None and db_applied_seq < expected_seq:
+                    raise ValueError("active-db-stale")
             if "stream_id" in manifest:
                 manifest_stream = manifest["stream_id"]
                 if not isinstance(manifest_stream, str) or manifest_stream != db_stream_id:
@@ -1185,17 +1222,14 @@ def apply_delta_bundle(
             _write_tombstone_ledger(
                 mirror_root, _merge_tombstones(existing_ledger, applied_deletes)
             )
-        state = _read_active_state(mirror_root)
-        if state is not None and state["work_slot"] == target_db.parent.name:
-            if state.get("stream_id") in (None, db_stream_id):
-                state["stream_id"] = db_stream_id
-                state["applied_seq"] = manifest["target_seq"]
-                state["updated_at"] = _utc_now()
-                _atomic_write_text(
-                    mirror_root / ACTIVE_STATE_NAME,
-                    json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                )
-            _atomic_write_text(mirror_root / APPLIED_SEQ_NAME, f"{manifest['target_seq']}\n")
-        elif active_bundle_db(mirror_root).resolve() == target_db.resolve():
-            _atomic_write_text(mirror_root / APPLIED_SEQ_NAME, f"{manifest['target_seq']}\n")
+        if mirror_state is not None:
+            updated_state = dict(mirror_state)
+            updated_state["stream_id"] = db_stream_id
+            updated_state["applied_seq"] = manifest["target_seq"]
+            updated_state["updated_at"] = _utc_now()
+            _atomic_write_text(
+                mirror_root / ACTIVE_STATE_NAME,
+                json.dumps(updated_state, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            )
+        _atomic_write_text(mirror_root / APPLIED_SEQ_NAME, f"{manifest['target_seq']}\n")
     return stats

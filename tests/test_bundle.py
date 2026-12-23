@@ -618,3 +618,77 @@ def test_repair_rejects_stale_or_unrelated_db_is_idempotent_and_allows_next_delt
     work.write_bytes(saved.read_bytes())
     assert sync_mirror_pointers(root) == work
     assert active_bundle_db(root) == work
+
+
+def test_inactive_work_db_delta_rejected_and_interrupted_json_allows_next_delta(
+    tmp_path, monkeypatch
+):
+    import sarchu.bundle as bundle_mod
+
+    src, root = tmp_path / "src.sqlite3", tmp_path / "mirror"
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/a", "First"))
+    create_full_bundle(src, tmp_path / "r1", bundle_id="r1")
+    work_r1 = install_bundle(tmp_path / "r1", root)
+
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/b", "Second"))
+    create_full_bundle(src, tmp_path / "r2", bundle_id="r2")
+    work_r2 = install_bundle(tmp_path / "r2", root)
+
+    with database(src, write=True) as db:
+        delete(db, "https://example.org/a", reason="publisher-noindex")
+    create_delta_bundle(src, tmp_path / "d13", bundle_id="d13", base_seq=1)
+    state_before = (root / ACTIVE_STATE_NAME).read_bytes()
+    seq_before = (root / APPLIED_SEQ_NAME).read_bytes()
+    ledger_before = (root / TOMBSTONE_LEDGER_NAME).read_bytes()
+
+    # Applying a delta to an inactive work/<old> path must not touch mirror state or ledger.
+    with pytest.raises(ValueError, match="inactive-work-db"):
+        apply_delta_bundle(work_r1, tmp_path / "d13", expected_base_seq=1)
+    assert (root / ACTIVE_STATE_NAME).read_bytes() == state_before
+    assert (root / APPLIED_SEQ_NAME).read_bytes() == seq_before
+    assert (root / TOMBSTONE_LEDGER_NAME).read_bytes() == ledger_before
+    with database(work_r1) as db:
+        assert db.execute("SELECT applied_seq FROM sync_state").fetchone()[0] == 1
+
+    # Commit delta 2->3 on active work_r2 with interrupted active_state.json write,
+    # then verify the next delta 3->4 catches up JSON and applied_seq.txt cleanly.
+    create_delta_bundle(src, tmp_path / "d23", bundle_id="d23", base_seq=2)
+    real_write = bundle_mod._atomic_write_text
+
+    def stop_json(path, content):
+        if path == root / ACTIVE_STATE_NAME:
+            raise OSError("interrupted json")
+        return real_write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bundle_mod, "_atomic_write_text", stop_json)
+        with pytest.raises(OSError, match="interrupted json"):
+            apply_delta_bundle(work_r2, tmp_path / "d23", expected_base_seq=2)
+    assert json.loads((root / ACTIVE_STATE_NAME).read_text("utf-8"))["applied_seq"] == 2
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/c", "Third"))
+    create_delta_bundle(src, tmp_path / "d34", bundle_id="d34", base_seq=3)
+    apply_delta_bundle(work_r2, tmp_path / "d34", expected_base_seq=3)
+    assert json.loads((root / ACTIVE_STATE_NAME).read_text("utf-8"))["applied_seq"] == 4
+    assert int((root / APPLIED_SEQ_NAME).read_text("utf-8")) == 4
+
+    # While active DB is stale, install_bundle/rollback_bundle intentionally fail closed.
+    healthy_copy = tmp_path / "healthy-r2.sqlite3"
+    healthy_copy.write_bytes(work_r2.read_bytes())
+    work_r2.write_bytes((tmp_path / "r2" / BUNDLE_DB_NAME).read_bytes())
+    with pytest.raises(ValueError, match="cannot-read-active-tombstones"):
+        rollback_bundle(root, "r1")
+    with database(src, write=True) as db:
+        ingest(db, _doc("https://example.org/d", "Fourth"))
+    create_full_bundle(src, tmp_path / "r3", bundle_id="r3")
+    with pytest.raises(ValueError, match="cannot-read-active-tombstones"):
+        install_bundle(tmp_path / "r3", root)
+    # Restoring the healthy same-stream backup recovers cleanly and enables subsequent installs.
+    work_r2.write_bytes(healthy_copy.read_bytes())
+    assert sync_mirror_pointers(root) == work_r2
+    install_bundle(tmp_path / "r3", root)
+    with database(active_bundle_db(root)) as db:
+        assert not retrieve(db, Search(query="First"))["items"]
+        assert retrieve(db, Search(query="Fourth"))["items"]
