@@ -1,8 +1,51 @@
 <div dir="rtl" lang="fa">
 
-# تحویل Sarchu · جست‌وجوی پرسش‌های فارسی و انگلیسی
+# تحویل Sarchu · موتور جست‌وجوی مستقل و آفلاین-اول (`feat/autonomous-search`)
 
-**نقطهٔ ادامه** · شاخهٔ `feat/bilingual-search` بر پایهٔ اصلاحات دور پنجم در `f545727` ساخته شده است. [گزارش ارزیابی، فرمان‌های بازتولید و محدودیت‌ها](docs/PASSAGES.md) و [نتایج عددی](docs/results/bilingual-passages.json) را بخوانید. برای بررسی سریع `uv sync --frozen` و سپس `bash tools/check.sh` را اجرا کنید. در این شاخه ۸۷ تست و ۳۰ پرسش نمونه موفق شدند. جست‌وجوی نزدیک فقط در نبود نتیجهٔ کامل برای پرسش‌های پایان‌یافته با علامت سؤال فعال می‌شود. `allow_partial=false` در API یا `--strict` در خط فرمان آن را خاموش می‌کند.
+**نقطهٔ ادامه** · شاخهٔ `feat/autonomous-search` بر پایهٔ `feat/bilingual-search` در کامیت `408929f` ساخته شده است (ادغام و استقرار روی VPS انجام نشده‌اند). نقشهٔ معماری ده فاز، وضعیت رسمی APIهای خارجی و محدودیت‌های توکن‌سازی در [AUTONOMOUS_SEARCH_PLAN.md](AUTONOMOUS_SEARCH_PLAN.md) و خروجی خام بنچمارک مصنوعی در [docs/results/autonomous-synthetic-bench.json](docs/results/autonomous-synthetic-bench.json) ثبت شده‌اند.
+
+**تغییر نسخهٔ طرح پایگاه** · نسخهٔ طرح از **۷ به ۸** ارتقا یافته است (`src/sarchu/store.py`). مهاجرت اتمی `migrate_v7` شش جدول `discovered_sources`، `expansion_jobs`، `provider_cache`، `provider_health`، `document_meta` و `document_links` را بدون تغییر `state.generation` اضافه می‌کند؛ `bundle._sanitize_snapshot()` نیز جداول موقت `expansion_jobs`، `provider_cache` و `provider_health` را پیش از انتشار بسته پاک‌سازی می‌کند. **پیش از ارتقای پایگاه‌های نسخهٔ ۱ تا ۷، سرویس را متوقف و پشتیبان کامل تهیه کنید**؛ بسته‌های قدیمی نسخهٔ ۷ توسط نسخهٔ ۸ رد می‌شوند (`incompatible-schema-version`).
+
+**فرمان‌ها و راستی‌آزمایی اجراشده** ·
+- `uv sync --frozen` و `bash tools/check.sh` روی Python `3.12.15` و SQLite `3.53.1` (ویندوز): `ruff format` (**۵۸ فایل**)، `ruff check` سبز، `mypy src` (**۲۶ فایل منبع بدون خطا**)، `pytest` **۹۸/۹۸** (تمامی ۸۷ تست پایه + `test_migration_v7_to_v8` + ۱۰ تست جدید `tests/test_autonomous.py` بدون حذف، تضعیف، `skip` یا `xfail`)، و `tools/evaluate.py` (**dev ۲۱/۲۱، test ۹/۹**). یک هشدار قدیمی `StarletteDeprecationWarning` برای `httpx` همچنان بدون تغییر وابستگی‌ها باقی است.
+- `uv run --frozen python tools/bench_autonomous.py --counts 10000 50000 100000 --out docs/results/autonomous-synthetic-bench.json` (فقط دادهٔ مصنوعی تفکیک‌شده: ۶۰٪ `metadata`، ۳۰٪ `abstract`، ۱۰٪ `full_text` — جدا از پیکره‌های واقعی و بدون تعمیم به وب باز):
+  - **۱۰٬۰۰۰ سند**: ساخت `2.952 s` (`3387.5 docs/s`)، حجم `8,900,608 B` (`890.1 B/doc`)، `p50=0.932 ms`، `p95=p99=6.948 ms`، `Hit@10=MRR@10=nDCG@10=Recall@10=0.8000`، `no_result_rate=0.3333`.
+  - **۵۰٬۰۰۰ سند**: ساخت `15.748 s` (`3175.0 docs/s`)، حجم `43,724,800 B` (`874.5 B/doc`)، `p50=1.714 ms`، `p95=p99=44.986 ms`، همان معیارها (`0.8000` / `0.3333`).
+  - **۱۰۰٬۰۰۰ سند**: ساخت `31.779 s` (`3146.7 docs/s`)، حجم `87,433,216 B` (`874.3 B/doc`)، `p50=1.733 ms`، `p95=p99=75.172 ms`، همان معیارها (`0.8000` / `0.3333`).
+  - دلیل `0.8000` / `0.3333`: در پرسش `mathematics unknown_optional_term?` واژهٔ `mathematics` بیش از سقف ایمنی `MAX_ANCHOR_DOCS = 512` سند را پوشش می‌دهد و `_partial_match` به‌درستی از گسترش واژهٔ بیش‌ازحد عام خودداری می‌کند؛ پرسش `quantum_unobtainium_absent_xyz` نیز عمداً بی‌پاسخ است. ایستگاه‌های `500,000` و `1,000,000` و همچنین سنجش `RSS`/`CPU` روی لینوکس (در ویندوز `null` ثبت شده) هنوز اجرا نشده‌اند.
+
+**ماژول‌ها، درگاه‌ها و فرمان‌های جدید (`feat/autonomous-search`)** ·
+- ماژول‌های جدید: `resources.py` (P8)، `connectivity.py` (P7)، `sources_registry.py` (P5)، `ranking.py` (P6)، `crawler.py` (P3)، `expansion.py` (P4)، `orchestrator.py` (P1)، `admin.py` (P9)، همراه با توسعهٔ `store.py` (`SCHEMA = 8`)، `bundle.py`، `fetch.py` (`extra_headers`)، `providers.py` (۸ اتصال‌دهنده و `ResilientProviderRunner`)، `api.py` و `__main__.py`.
+- درگاه‌های جدید API: `POST /v1/search/orchestrate` و `GET /v1/search/stream` (SSE؛ به‌صورت پیش‌فرض `online_allowed=False` تا هیچ پرسشی بدون پیکربندی صریح سرور به بیرون ارسال نشود) و درگاه‌های محافظت‌شدهٔ مدیریت `/admin`، `/admin/metrics`، `/admin/crawler/pause`، `/admin/crawler/resume`، `/admin/sources/quota` و `/admin/sources/status` (تا زمانی که `SARCHU_ADMIN_TOKEN` تنظیم نشده `403` برمی‌گردانند؛ مقایسه با `hmac.compare_digest`).
+- فرمان‌های جدید CLI: `sarchu orchestrate`، `sarchu sources list|add|approve|deny|seed-defaults`، `sarchu crawl`، `sarchu crawl-control pause|resume|recover` و `sarchu status`.
+- هیچ وابستگی سنگین یا کتابخانهٔ شخص‌ثالث جدیدی اضافه نشده است.
+
+**وضعیت صادقانهٔ هر فاز (بر اساس کد و آزمایش واقعی)** ·
+
+| فاز / قابلیت | وضعیت |
+|---|---|
+| P1 · Search Orchestrator (`local`/`online`/`hybrid`/`auto`، ۱۱ مرحله، ۸ سیگنال کیفیت، SSE، تشخیص ۹ زبان شامل اصلاح عربی) | `Implemented and tested` (آفلاین و fixture) |
+| P2 · زیرساخت `ResilientProviderRunner` (timeout، backoff+jitter، rate limit، circuit breaker، سهمیه/هزینهٔ SQLite، کش فقط برای `storable`) | `Implemented and tested` (آفلاین و fixture) |
+| P2 · اتصال‌دهنده‌های Wikipedia، Wikidata، OpenAlex، Crossref، arXiv، Europe PMC، PubMed | `Implemented but unverified` (پارسرها با fixture تست شدند؛ فراخوانی زندهٔ اینترنتی اجرا نشده است) |
+| P2 · Google CSE (توقف رسمی ۲۰۲۷-۰۱-۰۱)، Bing Web Search API (بازنشسته ۲۰۲۵-۰۸-۱۱)، Brave Search API (نیازمند کلید پولی و منع ذخیرهٔ دائم) | `Blocked by external dependency` (Brave با `storable=False` پیاده‌سازی و با fixture تست شده است) |
+| P3 · Autonomous Crawler (async، تک‌نویسنده، upsert-before-complete، وضعیت‌های `200/304/404/410/429/451/5xx`، `noindex`، SSRF، بازیابی crash) | `Implemented and tested` (آفلاین و fake transport؛ خزش زندهٔ گسترده بدون تأیید اجرا نشده است) |
+| P4 · Self-Expanding Index (ثبت شکاف بی‌نام، بررسی مجوز/ذخیره، metadata-only، برنامهٔ تازه‌سازی) | `Implemented and tested` (آفلاین و fixture) |
+| P5 · Source Discovery (۱۲ حوزه × ۹ زبان، ۱۸ بذر اولیه همه `'unverified'`، مدیریت CLI) | `Implemented and tested` (محدودیت‌های توکن‌سازی `tr`/`zh` در `AUTONOMOUS_SEARCH_PLAN.md` مستند است) |
+| P6 · Ranking (BM25+RRF، سیگنال‌های چندگانه، freshness وابسته به نیت، پنل موجودیت فقط مبتنی بر شاهد) | `Implemented and tested` (آفلاین) |
+| P7 · Offline & Connectivity (۵ حالت، سلامت مستقل هر منبع، بازیابی پلکانی `0.25 -> 0.5 -> 1.0`) | `Implemented and tested` (آفلاین) |
+| P8 · Resource Management (`small`/`medium`/`large`، کاهش سرعت خزنده پیش از جست‌وجو، توقف ورود داده در فشار دیسک بدون حذف اسناد) | `Implemented and tested` (آزمایش بار واقعی لینوکس/VPS هنوز انجام نشده) |
+| P9 · Management & Monitoring (داشبورد RTL بدون دارایی خارجی، ۱۳ سنجهٔ بی‌نام، کنترل خزنده و منابع) | `Implemented and tested` (فقط با `SARCHU_ADMIN_TOKEN`) |
+| P10 · آزمون‌های آفلاین جامع و ابزارهای حفظ‌شده (`eval_passages.py`، `load_passages.py`، `eval_200.py`، `check.sh`) | `Implemented and tested` |
+| P10 · بنچمارک مقیاس ۱۰k / ۵۰k / ۱۰۰k (مصنوعی) | `Implemented and tested` (فقط دادهٔ مصنوعی و ویندوز؛ `RSS`/`CPU` در لینوکس نامشخص) |
+| P10 · بنچمارک مقیاس ۵۰۰k / ۱M و پیکرهٔ واقعی متن کامل وب باز | `Not started` |
+
+مرحلهٔ پیشنهادی بعدی با تأیید کاربر: اجرای `tools/bench_autonomous.py` و `tools/check.sh` روی لینوکس (`small` ۲C/۴G) برای ثبت `RSS`/`CPU` واقعی، آزمون زندهٔ محدود و تک‌درخواست روی APIهای آزاد مجاز (P2)، بررسی ۵۰۰k/۱M در صورت نیاز، و داوری انسانی پرسش‌های بی‌پاسخ/مبهم.
+
+---
+
+## سابقهٔ تحویل شاخهٔ قبلی (`feat/bilingual-search`)
+
+**نقطهٔ ادامه قبلی** · شاخهٔ `feat/bilingual-search` بر پایهٔ اصلاحات دور پنجم در `f545727` ساخته شده است. [گزارش ارزیابی، فرمان‌های بازتولید و محدودیت‌ها](docs/PASSAGES.md) و [نتایج عددی](docs/results/bilingual-passages.json) را بخوانید. برای بررسی سریع `uv sync --frozen` و سپس `bash tools/check.sh` را اجرا کنید. در این شاخه ۸۷ تست و ۳۰ پرسش نمونه موفق شدند. جست‌وجوی نزدیک فقط در نبود نتیجهٔ کامل برای پرسش‌های پایان‌یافته با علامت سؤال فعال می‌شود. `allow_partial=false` در API یا `--strict` در خط فرمان آن را خاموش می‌کند.
 
 مرحلهٔ پیشنهادی بعدی، داوری انسانی پرسش‌های بی‌پاسخ و مبهم، سنجش کیفیت روی مقاله‌های کامل و آزمایش روی VPS مقصد است. داده‌های ارزیابی در نمایهٔ اصلی وارد نشوند. بخش زیر گزارش تاریخی دور پنجم و مبنای توسعه است.
 
