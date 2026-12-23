@@ -75,7 +75,7 @@ async function navigate(next,save=true) {
   state=next;
   const op=++pending;
   const body={
-    query:state.query, languages:state.language?[state.language]:[],
+    query:state.query, allow_partial:!state.strict, languages:state.language?[state.language]:[],
     filters:{topic:state.topic,type:state.kind||null,available_offline:state.offline},
     cursor:state.cursor
   };
@@ -97,7 +97,12 @@ async function navigate(next,save=true) {
     if(op!==pending) return;
     pageCursor=data.next_cursor;
     report.replaceChildren(element("span",state.topic?"موضوع ":"نتایج برای "),mixed("bdi",state.topic||state.query),element("span"," · "+fa(data.timing_ms.total)+" میلی‌ثانیه"));
+    if(data.retrievers.includes("fts5-partial")){
+      report.append(element("p","نتیجه‌ای با همهٔ واژه‌ها پیدا نشد. این نتایج با بخشی از پرسش شما مرتبط‌اند."));
+      report.append(button("فقط با همهٔ واژه‌ها",()=>navigate({...state,strict:true,cursor:null}),"tag"));
+    }
     if(!data.items.length){
+      if(state.strict) pages.append(button("نمایش نتایج نزدیک",()=>navigate({...state,strict:false,cursor:null})));
       list.append(element("h2","در آرشیو محلی نتیجه‌ای پیدا نشد."),element("p","عبارت کوتاه‌تری وارد کن یا فیلترها را بردار."));
       if(state.language||state.kind||state.offline) pages.append(button("برداشتن فیلترها",()=>navigate({...state,language:"",kind:"",offline:false,cursor:null})));
     }
@@ -194,6 +199,7 @@ $("#help").onclick=()=>{
   panel.append(heading("راهنمای جست‌وجو"));
   for(const text of [
     "جست‌وجو فقط بین سندهای ذخیره‌شده انجام می‌شود. در زمان قطع اینترنت باید به میزبان آرشیو دسترسی داشته باشی.",
+    "آخر پرسش علامت سؤال بگذار. اگر همهٔ واژه‌ها با هم پیدا نشدند، نتایج نزدیک را با برچسب جدا می‌بینی.",
     "برای عبارت دقیق از گیومه استفاده کن، مثلاً «مریم میرزاخانی». نام‌های معادل ثبت‌شده می‌توانند نتیجه را به زبان دیگری هم پیدا کنند.",
     "برای دیدن چکیده یا متن موجود، عنوان هر نتیجه را انتخاب کن. سندهای هم‌موضوع برچسب مشترک دارند. این برچسب به‌تنهایی دلیل همکاری دو نفر نیست.",
     "پرسش حداکثر ۱۶ واژهٔ مؤثر دارد. با فیلتر زبان و نوع سند، نتایج را محدود کن.",

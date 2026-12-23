@@ -33,6 +33,7 @@ class Search(BaseModel):
     languages: list[str] = Field(default_factory=list, max_length=12)
     filters: Filters = Field(default_factory=Filters)
     limit: int = Field(default=10, ge=1, le=20)
+    allow_partial: bool = True
     cursor: str | None = Field(default=None, max_length=96)
 
 
@@ -149,6 +150,55 @@ def related(db: sqlite3.Connection, doc_id: int) -> list[dict]:
     ]
 
 
+# Keep ordinary keyword searches and quoted phrases strict. Question words and
+# auxiliaries may be absent from an otherwise relevant declarative passage.
+MAX_ANCHOR_DOCS = 512
+QUESTION_FILLER = set(
+    (
+        "who whose whom when where why how which did does do had has have was were "
+        "will would could can are be been being it its this that these those there "
+        "to on at by as from into with or than s many much "
+        "کجا کدام کی چرا چطور چگونه چند چندم چقدر چه کسی دارد دارند شد شده شوند "
+        "بود بوده بودند کرد کردند می شود میشود میکند کنند این آن یا ای های ها نام"
+    ).split()
+)
+
+
+def _partial_match(
+    db: sqlite3.Connection, query: str, words: list[str]
+) -> tuple[str, list[str]] | None:
+    """Build a bounded fallback from normalized unquoted terms only."""
+    if not query.endswith(("?", "؟")) or any(c in query for c in '"«»'):
+        return None
+    if {"not", "never", "without", "no", "نیست", "بدون", "نشد", "نبود"}.intersection(words):
+        return None
+    candidates = [term for term in words if term not in QUESTION_FILLER and len(term) > 1]
+    if len(candidates) < 2:
+        return None
+    # Probe postings, not document bodies. Stop counting high-frequency terms early.
+    frequencies = []
+    for term in candidates:
+        count = db.execute(
+            "SELECT count(*) FROM (SELECT rowid FROM fts WHERE fts MATCH ? LIMIT ?)",
+            (Literal((term,)).render(), MAX_ANCHOR_DOCS + 1),
+        ).fetchone()[0]
+        if count:
+            frequencies.append((count, term))
+    if len(frequencies) < max(2, (len(candidates) + 1) // 2):
+        return None
+    frequencies.sort()
+    # At least one selective term and one distinct corroborating term must match.
+    anchors = min(
+        2, len(frequencies) // 2, sum(count <= MAX_ANCHOR_DOCS for count, _ in frequencies)
+    )
+    if not anchors:
+        return None
+    terms = [term for _, term in frequencies]
+    parts = [Literal((term,)).render() for term in terms]
+    expression = "(" + " OR ".join(parts[:anchors]) + ") AND (" + " OR ".join(parts[anchors:]) + ")"
+    return expression, terms
+
+
 def retrieve(db: sqlite3.Connection, request: Search) -> dict[str, Any]:
     start = time.monotonic()
     version = str(db.execute("SELECT generation FROM state").fetchone()[0])
@@ -201,8 +251,23 @@ def retrieve(db: sqlite3.Connection, request: Search) -> dict[str, Any]:
         conditions.append("d.lang IN (" + ",".join("?" for _ in request.languages) + ")")
         params.extend(request.languages)
     limit = min(request.limit, WINDOW - offset)
-    sql = f"SELECT d.id FROM {source} WHERE {' AND '.join(conditions)} ORDER BY {order} LIMIT ? OFFSET ?"
+    base_sql = f"SELECT d.id FROM {source} WHERE {' AND '.join(conditions)}"
+    sql = f"{base_sql} ORDER BY {order} LIMIT ? OFFSET ?"
     rows = db.execute(sql, (*params, limit + 1, offset)).fetchall()
+    retriever = "doi" if exact else "fts5" if words else "topic"
+    if not rows and words and request.allow_partial:
+        # Never change ranking halfway through a strict result set.
+        if not offset or not db.execute(base_sql + " LIMIT 1", params).fetchone():
+            partial = _partial_match(db, request.query, words)
+            if partial:
+                expression, words = partial
+                # Passage bodies carry more evidence than the shared article title.
+                partial_sql = f"{base_sql} ORDER BY bm25(fts),d.id LIMIT ? OFFSET ?"
+                rows = db.execute(
+                    partial_sql, (expression, *params[1:], limit + 1, offset)
+                ).fetchall()
+                if rows:
+                    retriever = "fts5-partial"
     elapsed = time.monotonic()
     items = []
     topics: Counter[str] = Counter()
@@ -230,7 +295,7 @@ def retrieve(db: sqlite3.Connection, request: Search) -> dict[str, Any]:
     return dict(
         mode="local",
         index_version=version,
-        retrievers=["doi" if exact else ("fts5" if words else "topic")],
+        retrievers=[retriever],
         degraded=[],
         items=items,
         related=suggestions,

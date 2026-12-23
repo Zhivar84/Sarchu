@@ -44,7 +44,12 @@ def synthesize_research(
         raise ValueError("invalid-max-sources")
     response = retrieve(
         db,
-        Search(query=query, languages=languages or [], limit=min(max_sources * 2, 20)),
+        Search(
+            query=query,
+            languages=languages or [],
+            limit=min(max_sources * 2, 20),
+            allow_partial=False,
+        ),
     )
     items = response["items"]
     if not items:

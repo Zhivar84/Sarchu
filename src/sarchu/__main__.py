@@ -21,6 +21,7 @@ def main():
         commands.add_parser(action)
     search = commands.add_parser("search")
     search.add_argument("query")
+    search.add_argument("--strict", action="store_true", help="Disable partial question matches")
     search.add_argument("--lang", action="append", default=[])
     commands.add_parser("serve").add_argument("--port", type=int, default=8790)
     args = parser.parse_args()
@@ -42,7 +43,9 @@ def main():
             return 0
         with database(args.db, write=args.action not in ("search", "stats")) as db:
             if args.action == "search":
-                result = retrieve(db, Search(query=args.query, languages=args.lang))
+                result = retrieve(
+                    db, Search(query=args.query, languages=args.lang, allow_partial=not args.strict)
+                )
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 return 0
             if args.action == "import":
