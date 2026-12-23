@@ -86,24 +86,38 @@ def recover_crawler(db: sqlite3.Connection, *, now: float | None = None) -> dict
 _SigKey = tuple[int, int, str]  # (doc_id, revision, row_digest)
 
 
+@dataclass(frozen=True)
+class _EntryMeta:
+    url: str
+    canonical_url: str
+    lang: str
+    digest: str
+    shingle_count: int
+
+
 @dataclass
 class _WindowIndex:
-    entries: OrderedDict[_SigKey, ExistingSignature] = field(default_factory=OrderedDict)
-    by_canonical: dict[str, _SigKey] = field(default_factory=dict)
-    by_lang_digest: dict[tuple[str, str], _SigKey] = field(default_factory=dict)
+    entries: OrderedDict[_SigKey, _EntryMeta] = field(default_factory=OrderedDict)
+    by_canonical: dict[str, set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
+    by_lang_digest: dict[tuple[str, str], set[_SigKey]] = field(
+        default_factory=lambda: defaultdict(set)
+    )
+    retained_shingles: OrderedDict[_SigKey, frozenset[int]] = field(default_factory=OrderedDict)
     inv: dict[tuple[str, int], set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
-    indexed_shingles: dict[_SigKey, frozenset[int]] = field(default_factory=dict)
-    unindexed_by_lang: dict[str, set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
-    total_shingles: int = 0
+    disk_fallback_by_lang: dict[str, set[_SigKey]] = field(default_factory=lambda: defaultdict(set))
+    stored_signature_shingles: int = 0
+    inverted_index_shingles: int = 0
 
 
 class SignatureCache:
     """Memory-bounded, version-keyed dedup signature cache with exact shingle lookup.
 
-    Entries are keyed by `(doc_id, revision, row_digest)` per database path. Updates,
-    deletions, `noindex` removals and DB replacements automatically evict stale entries.
-    Near-duplicate candidate selection uses the exact pigeonhole bound so results match
-    reference `classify_duplicate()` without recomputing unchanged documents.
+    Enforces exact parity with the reference `SELECT ... ORDER BY id DESC LIMIT 500`
+    window (metadata rows count toward the window). Retains multi-key sets for
+    `by_canonical` and `by_lang_digest` so deleting or editing one duplicate never
+    hides remaining copies. Both retained signature shingle sets and inverted-index
+    postings are strictly bounded by `max_total_shingles`; oversized documents stay
+    detectable via staged single-row SQLite fallback without inflating RAM.
     """
 
     def __init__(
@@ -123,6 +137,7 @@ class SignatureCache:
         self.hits = 0
         self.misses = 0
         self.evictions = 0
+        self.disk_fallback_reads = 0
 
     def reset(self) -> None:
         with self._lock:
@@ -130,16 +145,28 @@ class SignatureCache:
             self.hits = 0
             self.misses = 0
             self.evictions = 0
+            self.disk_fallback_reads = 0
 
     def stats(self) -> dict[str, int]:
         with self._lock:
+            stored = sum(w.stored_signature_shingles for w in self._windows.values())
+            indexed = sum(w.inverted_index_shingles for w in self._windows.values())
+            fallback = sum(
+                sum(len(s) for s in w.disk_fallback_by_lang.values())
+                for w in self._windows.values()
+            )
             return {
                 "databases": len(self._windows),
                 "entries": sum(len(w.entries) for w in self._windows.values()),
-                "total_shingles": sum(w.total_shingles for w in self._windows.values()),
+                "retained_docs": sum(len(w.retained_shingles) for w in self._windows.values()),
+                "disk_fallback_docs": fallback,
+                "stored_signature_shingles": stored,
+                "inverted_index_shingles": indexed,
+                "total_shingles": indexed,
                 "hits": self.hits,
                 "misses": self.misses,
                 "evictions": self.evictions,
+                "disk_fallback_reads": self.disk_fallback_reads,
             }
 
     @staticmethod
@@ -149,83 +176,100 @@ class SignatureCache:
                 return str(row[2] or "")
         return ""
 
-    def _evict_key(self, win: _WindowIndex, key: _SigKey) -> None:
-        sig = win.entries.pop(key, None)
-        if sig is None:
+    def _release_shingles(self, win: _WindowIndex, key: _SigKey, lang: str) -> None:
+        shingles = win.retained_shingles.pop(key, None)
+        if shingles is None:
             return
-        if win.by_canonical.get(sig.canonical_url) == key:
-            win.by_canonical.pop(sig.canonical_url, None)
-        ld = (sig.lang, sig.digest)
-        if win.by_lang_digest.get(ld) == key:
-            win.by_lang_digest.pop(ld, None)
-        indexed = win.indexed_shingles.pop(key, None)
-        if indexed is not None:
-            for sh in indexed:
-                bucket = win.inv.get((sig.lang, sh))
-                if bucket is not None:
-                    bucket.discard(key)
-                    if not bucket:
-                        del win.inv[(sig.lang, sh)]
-            win.total_shingles -= len(indexed)
-        unindexed = win.unindexed_by_lang.get(sig.lang)
-        if unindexed is not None:
-            unindexed.discard(key)
-            if not unindexed:
-                del win.unindexed_by_lang[sig.lang]
-        self.evictions += 1
-
-    def _deindex_one(self, win: _WindowIndex, key: _SigKey, lang: str) -> None:
-        indexed = win.indexed_shingles.pop(key, None)
-        if indexed is None:
-            return
-        for sh in indexed:
+        for sh in shingles:
             bucket = win.inv.get((lang, sh))
             if bucket is not None:
                 bucket.discard(key)
                 if not bucket:
                     del win.inv[(lang, sh)]
-        win.total_shingles -= len(indexed)
-        win.unindexed_by_lang[lang].add(key)
+        win.stored_signature_shingles -= len(shingles)
+        win.inverted_index_shingles -= len(shingles)
+        win.disk_fallback_by_lang[lang].add(key)
 
-    def _add_entry(self, win: _WindowIndex, key: _SigKey, sig: ExistingSignature) -> None:
-        win.entries[key] = sig
-        win.by_canonical[sig.canonical_url] = key
-        if sig.digest:
-            win.by_lang_digest[(sig.lang, sig.digest)] = key
-        sh_len = len(sig.shingles)
+    def _evict_key(self, win: _WindowIndex, key: _SigKey) -> None:
+        meta = win.entries.pop(key, None)
+        if meta is None:
+            return
+        c_bucket = win.by_canonical.get(meta.canonical_url)
+        if c_bucket is not None:
+            c_bucket.discard(key)
+            if not c_bucket:
+                del win.by_canonical[meta.canonical_url]
+        ld = (meta.lang, meta.digest)
+        ld_bucket = win.by_lang_digest.get(ld)
+        if ld_bucket is not None:
+            ld_bucket.discard(key)
+            if not ld_bucket:
+                del win.by_lang_digest[ld]
+        shingles = win.retained_shingles.pop(key, None)
+        if shingles is not None:
+            for sh in shingles:
+                bucket = win.inv.get((meta.lang, sh))
+                if bucket is not None:
+                    bucket.discard(key)
+                    if not bucket:
+                        del win.inv[(meta.lang, sh)]
+            win.stored_signature_shingles -= len(shingles)
+            win.inverted_index_shingles -= len(shingles)
+        fb_bucket = win.disk_fallback_by_lang.get(meta.lang)
+        if fb_bucket is not None:
+            fb_bucket.discard(key)
+            if not fb_bucket:
+                del win.disk_fallback_by_lang[meta.lang]
+        self.evictions += 1
+
+    def _add_entry(
+        self, win: _WindowIndex, key: _SigKey, meta: _EntryMeta, shingles: frozenset[int]
+    ) -> None:
+        win.entries[key] = meta
+        win.by_canonical[meta.canonical_url].add(key)
+        if meta.digest:
+            win.by_lang_digest[(meta.lang, meta.digest)].add(key)
+        sh_len = len(shingles)
         if not sh_len:
             return
-        if sh_len > self._max_indexed_per_doc:
-            win.unindexed_by_lang[sig.lang].add(key)
+        if sh_len > self._max_indexed_per_doc or sh_len > self._max_total_shingles:
+            # Never retain oversized shingle sets in RAM; use staged SQLite fallback instead.
+            win.disk_fallback_by_lang[meta.lang].add(key)
             return
-        # Make room in the inverted index if adding this document would exceed the shingle budget.
-        while win.total_shingles + sh_len > self._max_total_shingles and win.indexed_shingles:
-            oldest_key = next(iter(win.indexed_shingles))
-            oldest_sig = win.entries.get(oldest_key)
-            if oldest_sig is not None:
-                self._deindex_one(win, oldest_key, oldest_sig.lang)
+        while (
+            win.stored_signature_shingles + sh_len > self._max_total_shingles
+            and win.retained_shingles
+        ):
+            oldest_key = next(iter(win.retained_shingles))
+            oldest_meta = win.entries.get(oldest_key)
+            if oldest_meta is not None:
+                self._release_shingles(win, oldest_key, oldest_meta.lang)
             else:
-                win.indexed_shingles.pop(oldest_key, None)
-        if win.total_shingles + sh_len <= self._max_total_shingles:
-            for sh in sig.shingles:
-                win.inv[(sig.lang, sh)].add(key)
-            win.indexed_shingles[key] = sig.shingles
-            win.total_shingles += sh_len
+                win.retained_shingles.pop(oldest_key, None)
+        if win.stored_signature_shingles + sh_len <= self._max_total_shingles:
+            for sh in shingles:
+                win.inv[(meta.lang, sh)].add(key)
+            win.retained_shingles[key] = shingles
+            win.stored_signature_shingles += sh_len
+            win.inverted_index_shingles += sh_len
         else:
-            win.unindexed_by_lang[sig.lang].add(key)
+            win.disk_fallback_by_lang[meta.lang].add(key)
 
     def _sync_window(self, db: sqlite3.Connection, *, limit: int) -> _WindowIndex:
         eff_limit = max(1, min(int(limit), self._max_entries))
         db_key = self._db_key(db)
+        # Preserve EXACT reference window semantics: take the newest `limit` rows FIRST
+        # (including metadata rows), then skip rows without text.
         rows = db.execute(
-            "SELECT id, url, lang, revision, digest FROM documents "
-            "WHERE length(body) > 0 ORDER BY id DESC LIMIT ?",
+            "SELECT id, url, lang, revision, digest, level FROM documents ORDER BY id DESC LIMIT ?",
             (eff_limit,),
         ).fetchall()
 
         active_keys: list[_SigKey] = []
         row_meta: dict[_SigKey, tuple[str, str]] = {}
         for row in rows:
+            if str(row["level"]) == "metadata":
+                continue
             key: _SigKey = (int(row["id"]), int(row["revision"]), str(row["digest"]))
             active_keys.append(key)
             row_meta[key] = (str(row["url"]), str(row["lang"]))
@@ -256,7 +300,7 @@ class SignatureCache:
                         missing.append(key)
 
         if missing:
-            computed: list[tuple[_SigKey, ExistingSignature]] = []
+            computed: list[tuple[_SigKey, _EntryMeta, frozenset[int]]] = []
             for key in missing:
                 doc_id, rev, row_digest = key
                 body_row = db.execute(
@@ -269,24 +313,21 @@ class SignatureCache:
                 if not body:
                     continue
                 url, lang = row_meta[key]
-                computed.append(
-                    (
-                        key,
-                        ExistingSignature(
-                            url=url,
-                            canonical_url=url,
-                            lang=lang,
-                            digest=content_digest(body),
-                            shingles=build_shingles(body),
-                        ),
-                    )
+                sh = build_shingles(body)
+                meta = _EntryMeta(
+                    url=url,
+                    canonical_url=url,
+                    lang=lang,
+                    digest=content_digest(body),
+                    shingle_count=len(sh),
                 )
+                computed.append((key, meta, sh))
             with self._lock:
                 self.misses += len(computed)
-                # Insert oldest-first so newer documents stay warmest in the inverted index.
-                for key, sig in reversed(computed):
+                # Insert oldest-first so newer documents stay warmest in RAM/inverted index.
+                for key, meta, sh in reversed(computed):
                     if key not in win.entries:
-                        self._add_entry(win, key, sig)
+                        self._add_entry(win, key, meta, sh)
                 while len(win.entries) > self._max_entries:
                     oldest = next(iter(win.entries))
                     self._evict_key(win, oldest)
@@ -297,7 +338,33 @@ class SignatureCache:
     ) -> list[ExistingSignature]:
         win = self._sync_window(db, limit=limit)
         with self._lock:
-            return list(reversed(win.entries.values()))
+            snapshot = [
+                (key, meta, win.retained_shingles.get(key))
+                for key, meta in reversed(win.entries.items())
+            ]
+        out: list[ExistingSignature] = []
+        for key, meta, cached_sh in snapshot:
+            if cached_sh is not None:
+                sh = cached_sh
+            else:
+                doc_id, rev, row_digest = key
+                row = db.execute(
+                    "SELECT body FROM documents WHERE id=? AND revision=? AND digest=?",
+                    (doc_id, rev, row_digest),
+                ).fetchone()
+                if row is None or not row[0]:
+                    continue
+                sh = build_shingles(str(row[0]))
+            out.append(
+                ExistingSignature(
+                    url=meta.url,
+                    canonical_url=meta.canonical_url,
+                    lang=meta.lang,
+                    digest=meta.digest,
+                    shingles=sh,
+                )
+            )
+        return out
 
     def classify(
         self,
@@ -308,22 +375,32 @@ class SignatureCache:
         near_threshold: float = 0.80,
         min_near_tokens: int = 20,
     ) -> DuplicateMatch:
-        """Match `page` against cached signatures with exact canonical/digest/Jaccard parity."""
+        """Match `page` against cached signatures with exact reference parity."""
         win = self._sync_window(db, limit=limit)
         from .text import normalize
 
         token_count = len(normalize(page.text).split())
+        la = len(page.shingles)
+        best_sim = 0.0
+        best_url: str | None = None
+        best_id = -1
+        fallback_candidates: list[tuple[_SigKey, _EntryMeta]] = []
         with self._lock:
-            canon_key = win.by_canonical.get(page.canonical_url)
-            if canon_key is not None and canon_key in win.entries:
-                return DuplicateMatch("same_canonical", win.entries[canon_key].url, 1.0)
+            canon_keys = win.by_canonical.get(page.canonical_url)
+            if canon_keys:
+                newest = max(canon_keys, key=lambda k: k[0])
+                meta = win.entries.get(newest)
+                if meta is not None:
+                    return DuplicateMatch("same_canonical", meta.url, 1.0)
             if page.digest:
-                exact_key = win.by_lang_digest.get((page.lang, page.digest))
-                if exact_key is not None and exact_key in win.entries:
-                    return DuplicateMatch("exact", win.entries[exact_key].url, 1.0)
-            if token_count < min_near_tokens or not page.shingles:
+                exact_keys = win.by_lang_digest.get((page.lang, page.digest))
+                if exact_keys:
+                    newest = max(exact_keys, key=lambda k: k[0])
+                    meta = win.entries.get(newest)
+                    if meta is not None:
+                        return DuplicateMatch("exact", meta.url, 1.0)
+            if token_count < min_near_tokens or not la:
                 return DuplicateMatch("unique", None, 0.0)
-            la = len(page.shingles)
             # Exact pigeonhole bound: ANY subset of size p MUST share >= 1 shingle with any B
             # satisfying |A & B| / |A | B| >= near_threshold.
             probe_count = max(1, la - math.floor(near_threshold * la) + 1)
@@ -334,27 +411,49 @@ class SignatureCache:
                 bucket = win.inv.get((page.lang, sh))
                 if bucket:
                     candidates.update(bucket)
-            unindexed = win.unindexed_by_lang.get(page.lang)
-            if unindexed:
-                candidates.update(unindexed)
-            best_sim = 0.0
-            best_url: str | None = None
             for key in candidates:
-                other = win.entries.get(key)
-                if other is None or other.lang != page.lang or not other.shingles:
+                meta = win.entries.get(key)
+                other_sh = win.retained_shingles.get(key)
+                if meta is None or other_sh is None or meta.lang != page.lang:
                     continue
-                lb = len(other.shingles)
+                lb = len(other_sh)
                 if min(la, lb) < near_threshold * max(la, lb) - 1e-12:
                     continue
-                sim = jaccard_similarity(page.shingles, other.shingles)
-                if sim > best_sim or (
-                    sim == best_sim and best_url is not None and other.url < best_url
-                ):
+                sim = jaccard_similarity(page.shingles, other_sh)
+                if sim > best_sim or (sim == best_sim and key[0] > best_id):
                     best_sim = sim
-                    best_url = other.url
-            if best_url is not None and best_sim >= near_threshold:
-                return DuplicateMatch("near", best_url, round(best_sim, 4))
-            return DuplicateMatch("unique", None, round(best_sim, 4))
+                    best_url = meta.url
+                    best_id = key[0]
+            # Collect only size-compatible oversized/evicted docs for transient SQLite check.
+            for key in win.disk_fallback_by_lang.get(page.lang, ()):
+                meta = win.entries.get(key)
+                if meta is None or meta.shingle_count == 0:
+                    continue
+                lb = meta.shingle_count
+                if min(la, lb) >= near_threshold * max(la, lb) - 1e-12:
+                    fallback_candidates.append((key, meta))
+
+        # Staged single-row SQLite fallback outside lock; never retains large sets in RAM.
+        for key, meta in fallback_candidates:
+            doc_id, rev, row_digest = key
+            row = db.execute(
+                "SELECT body FROM documents WHERE id=? AND revision=? AND digest=?",
+                (doc_id, rev, row_digest),
+            ).fetchone()
+            if row is None or not row[0]:
+                continue
+            other_sh = build_shingles(str(row[0]))
+            with self._lock:
+                self.disk_fallback_reads += 1
+            sim = jaccard_similarity(page.shingles, other_sh)
+            if sim > best_sim or (sim == best_sim and key[0] > best_id):
+                best_sim = sim
+                best_url = meta.url
+                best_id = key[0]
+
+        if best_url is not None and best_sim >= near_threshold:
+            return DuplicateMatch("near", best_url, round(best_sim, 4))
+        return DuplicateMatch("unique", None, round(best_sim, 4))
 
 
 _DEFAULT_SIG_CACHE = SignatureCache()
