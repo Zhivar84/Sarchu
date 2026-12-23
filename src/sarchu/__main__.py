@@ -109,6 +109,12 @@ def main():
     exp_cmd = commands.add_parser("expand")
     exp_cmd.add_argument("--max-jobs", type=int, default=3)
     exp_cmd.add_argument("--recover", action="store_true")
+    exp_cmd.add_argument(
+        "--stale-seconds",
+        type=float,
+        default=300.0,
+        help="Only recover running jobs idle at least this many seconds",
+    )
     exp_cmd.add_argument("--consent", action="store_true")
     exp_cmd.add_argument("--allow-full-text", action="store_true")
     exp_cmd.add_argument("--profile", choices=("small", "medium", "large"))
@@ -264,7 +270,15 @@ def main():
                 )
                 return 0 if res.accepted else 1
             if args.action == "expand":
-                recovered = recover_expansion_jobs(db, now=time.time()) if args.recover else 0
+                recovered = (
+                    recover_expansion_jobs(
+                        db,
+                        now=time.time(),
+                        stale_after_seconds=max(0.0, args.stale_seconds),
+                    )
+                    if args.recover
+                    else 0
+                )
                 online_cfg = load_online_config_from_env()
                 online_provs = build_online_providers(online_cfg)
                 profile = get_profile(args.profile)

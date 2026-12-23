@@ -35,17 +35,59 @@ def _utc_iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def recover_expansion_jobs(db: sqlite3.Connection, *, now: float | None = None) -> int:
-    """Return interrupted running/paused jobs to pending without granting consent."""
-    ts_iso = _utc_iso(time.time() if now is None else float(now))
+def recover_expansion_jobs(
+    db: sqlite3.Connection,
+    *,
+    now: float | None = None,
+    stale_after_seconds: float | None = None,
+) -> int:
+    """Return interrupted running/paused jobs to pending without granting consent.
+
+    When `stale_after_seconds` is set, active `running` jobs updated more recently
+    than the cutoff are left untouched so recovery never hijacks another worker.
+    """
+    ts = time.time() if now is None else float(now)
+    ts_iso = _utc_iso(ts)
     with db:
+        if stale_after_seconds is None:
+            cur = db.execute(
+                """UPDATE expansion_jobs
+                   SET status='pending', last_reason='recovered', updated_at=?
+                   WHERE status IN ('running', 'paused')""",
+                (ts_iso,),
+            )
+        else:
+            cutoff_iso = _utc_iso(ts - max(0.0, float(stale_after_seconds)))
+            cur = db.execute(
+                """UPDATE expansion_jobs
+                   SET status='pending', last_reason='recovered', updated_at=?
+                   WHERE status='paused'
+                      OR (status='running' AND updated_at <= ?)""",
+                (ts_iso, cutoff_iso),
+            )
+        return cur.rowcount
+
+
+def _claim_next_job(db: sqlite3.Connection, *, ts_iso: str) -> sqlite3.Row | None:
+    """Atomically claim one consented pending job inside a short write transaction."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            """SELECT id, topic_key, lang FROM expansion_jobs
+               WHERE status='pending' AND consented=1
+               ORDER BY deficit_count DESC, id ASC LIMIT 1"""
+        ).fetchone()
+        if row is None:
+            return None
         cur = db.execute(
             """UPDATE expansion_jobs
-               SET status='pending', last_reason='recovered', updated_at=?
-               WHERE status IN ('running', 'paused')""",
-            (ts_iso,),
+               SET status='running', updated_at=?
+               WHERE id=? AND status='pending' AND consented=1""",
+            (ts_iso, int(row["id"])),
         )
-        return cur.rowcount
+        if cur.rowcount != 1:
+            return None
+        return row
 
 
 _LEVEL_RANK = {"metadata": 0, "abstract": 1, "full_text": 2}
@@ -353,27 +395,20 @@ def run_expansion_pipeline(
         return empty_stats
 
     exec_runner = runner or ResilientProviderRunner()
+    ts_iso = _utc_iso(ts)
     unconsented_pending = int(
         db.execute(
             "SELECT count(*) FROM expansion_jobs WHERE status='pending' AND consented=0"
         ).fetchone()[0]
     )
-    jobs = db.execute(
-        """SELECT id, topic_key, lang FROM expansion_jobs
-           WHERE status='pending' AND consented=1
-           ORDER BY deficit_count DESC, id ASC LIMIT ?""",
-        (max(1, max_jobs),),
-    ).fetchall()
-
     stats: dict[str, Any] = {**empty_stats, "skipped_consent": unconsented_pending}
-    for job in jobs:
+    limit_jobs = max(1, max_jobs)
+    while stats["jobs_processed"] < limit_jobs:
+        job = _claim_next_job(db, ts_iso=ts_iso)
+        if job is None:
+            break
         jid = int(job["id"])
         topic_key = str(job["topic_key"])
-        with db:
-            db.execute(
-                "UPDATE expansion_jobs SET status='running', updated_at=? WHERE id=?",
-                (_utc_iso(ts), jid),
-            )
         job_ok = False
         last_err = ""
         for prov, policy in providers:
@@ -415,7 +450,7 @@ def run_expansion_pipeline(
         with db:
             db.execute(
                 "UPDATE expansion_jobs SET status=?, consented=0, last_reason=?, updated_at=? "
-                "WHERE id=?",
+                "WHERE id=? AND status='running'",
                 (
                     "done" if job_ok else "failed",
                     "" if job_ok else (last_err or "no-enabled-provider")[:64],
