@@ -48,6 +48,9 @@ def recover_expansion_jobs(db: sqlite3.Connection, *, now: float | None = None) 
         return cur.rowcount
 
 
+_LEVEL_RANK = {"metadata": 0, "abstract": 1, "full_text": 2}
+
+
 def record_expansion_gap(
     db: sqlite3.Connection,
     topic_key: str,
@@ -57,7 +60,11 @@ def record_expansion_gap(
     reason: str = "low-quality",
     now: float | None = None,
 ) -> bool:
-    """Record a gap signal with explicit per-job consent; refuse long unconsented queries."""
+    """Record a gap signal with explicit per-job consent; refuse long unconsented queries.
+
+    An unconsented repeat ONLY increments the anonymous deficit counter: it never
+    reactivates a completed/failed job and never borrows prior consent.
+    """
     cleaned = normalize(topic_key)
     if not cleaned:
         return False
@@ -77,18 +84,34 @@ def record_expansion_gap(
     ts_iso = _utc_iso(time.time() if now is None else float(now))
     consent_flag = 1 if consent else 0
     with db:
-        db.execute(
-            """INSERT INTO expansion_jobs(
-                 topic_key, lang, deficit_count, status, consented, last_reason, created_at, updated_at
-               ) VALUES(?, ?, 1, 'pending', ?, ?, ?, ?)
-               ON CONFLICT(topic_key) DO UPDATE SET
-                 deficit_count=expansion_jobs.deficit_count+1,
-                 consented=MAX(expansion_jobs.consented, excluded.consented),
-                 status=CASE WHEN expansion_jobs.status='done' THEN 'pending' ELSE expansion_jobs.status END,
-                 last_reason=excluded.last_reason,
-                 updated_at=excluded.updated_at""",
-            (key, clean_lang, consent_flag, reason[:64], ts_iso, ts_iso),
-        )
+        if consent:
+            db.execute(
+                """INSERT INTO expansion_jobs(
+                     topic_key, lang, deficit_count, status, consented, last_reason,
+                     created_at, updated_at
+                   ) VALUES(?, ?, 1, 'pending', 1, ?, ?, ?)
+                   ON CONFLICT(topic_key) DO UPDATE SET
+                     deficit_count=expansion_jobs.deficit_count+1,
+                     consented=1,
+                     status=CASE
+                       WHEN expansion_jobs.status IN ('done', 'failed') THEN 'pending'
+                       ELSE expansion_jobs.status
+                     END,
+                     last_reason=excluded.last_reason,
+                     updated_at=excluded.updated_at""",
+                (key, clean_lang, reason[:64], ts_iso, ts_iso),
+            )
+        else:
+            db.execute(
+                """INSERT INTO expansion_jobs(
+                     topic_key, lang, deficit_count, status, consented, last_reason,
+                     created_at, updated_at
+                   ) VALUES(?, ?, 1, 'pending', ?, ?, ?, ?)
+                   ON CONFLICT(topic_key) DO UPDATE SET
+                     deficit_count=expansion_jobs.deficit_count+1,
+                     updated_at=excluded.updated_at""",
+                (key, clean_lang, consent_flag, reason[:64], ts_iso, ts_iso),
+            )
     return True
 
 
@@ -106,7 +129,13 @@ def persist_storable_live_items(
 ) -> dict[str, int]:
     """Persist ONLY licensed, storable live items into local documents and document_meta."""
     ts = time.time() if now is None else float(now)
-    stats = {"indexed": 0, "skipped_license": 0, "duplicates": 0, "discovered_sources": 0}
+    stats = {
+        "indexed": 0,
+        "preserved": 0,
+        "skipped_license": 0,
+        "duplicates": 0,
+        "discovered_sources": 0,
+    }
     existing_digests = {
         content_digest(str(r[0]))
         for r in db.execute("SELECT body FROM documents WHERE length(body) > 0 LIMIT 2000")
@@ -159,40 +188,96 @@ def persist_storable_live_items(
             existing_digests.add(digest)
 
         topics = list(dict.fromkeys([category, *(item.get("topics") or [])]))[:24]
-        try:
-            doc = Document(
-                url=url,
-                title=str(item["title"])[:512],
-                lang=lang,
-                kind="article",
-                content_level=level,  # type: ignore[arg-type]
-                license=str(item["license"])[:256],
-                text=text,
-                topics=topics,
-                fetched_at=_utc_iso(ts),
-                published_at=item.get("published_at"),
-                doi=item.get("doi"),
-            )
-        except (KeyError, ValueError):
-            continue
-
         with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM tombstones WHERE url=?", (url,)).fetchone():
+                stats["skipped_license"] += 1
+                continue
+            existing = db.execute(
+                """SELECT id, title, lang, kind, level, body, license, aliases, topics,
+                          fetched_at, published_at, doi
+                   FROM documents WHERE url=?""",
+                (url,),
+            ).fetchone()
+            final_title = str(item["title"])[:512]
+            final_lang = lang
+            final_kind = "article"
+            final_level = level
+            final_text = text
+            final_license = str(item["license"])[:256]
+            final_aliases: list[str] = []
+            final_topics = topics
+            final_fetched_at: str | None = _utc_iso(ts)
+            final_published_at: str | None = item.get("published_at")
+            final_doi: str | None = item.get("doi")
+            if existing is not None:
+                ex_level = str(existing["level"])
+                ex_body = str(existing["body"])
+                ex_aliases = json.loads(existing["aliases"]) if existing["aliases"] else []
+                ex_topics = json.loads(existing["topics"]) if existing["topics"] else []
+                final_aliases = list(dict.fromkeys(ex_aliases))[:32]
+                final_topics = list(dict.fromkeys([*ex_topics, *topics]))[:24]
+                final_kind = str(existing["kind"])
+                final_lang = str(existing["lang"]) or lang
+                final_published_at = existing["published_at"] or final_published_at
+                final_doi = existing["doi"] or final_doi
+                ex_rank = _LEVEL_RANK.get(ex_level, 0)
+                in_rank = _LEVEL_RANK.get(level, 0)
+                if ex_rank > in_rank or (ex_rank == in_rank and len(ex_body) >= len(text)):
+                    # Never downgrade or replace richer archived text, title or license.
+                    final_title = str(existing["title"])
+                    final_level = ex_level
+                    final_text = ex_body
+                    final_license = str(existing["license"])
+                    final_fetched_at = existing["fetched_at"]
+                    if (
+                        final_aliases == ex_aliases
+                        and final_topics == ex_topics
+                        and final_published_at == existing["published_at"]
+                        and final_doi == existing["doi"]
+                    ):
+                        stats["preserved"] += 1
+                        continue
+            try:
+                doc = Document(
+                    url=url,
+                    title=final_title,
+                    lang=final_lang,
+                    kind=final_kind,
+                    content_level=final_level,  # type: ignore[arg-type]
+                    license=final_license,
+                    text=final_text,
+                    aliases=final_aliases,
+                    topics=final_topics,
+                    fetched_at=final_fetched_at,
+                    published_at=final_published_at,
+                    doi=final_doi,
+                )
+            except (KeyError, ValueError):
+                continue
+
             outcome = upsert(db, doc)
             if outcome in ("inserted", "updated"):
                 row = db.execute("SELECT id FROM documents WHERE url=?", (doc.url,)).fetchone()
                 if row is not None:
                     doc_id = int(row[0])
-                    q_score = 0.7 if level == "abstract" else 0.9 if level == "full_text" else 0.35
+                    q_score = (
+                        0.7
+                        if final_level == "abstract"
+                        else 0.9
+                        if final_level == "full_text"
+                        else 0.35
+                    )
                     db.execute(
                         """INSERT INTO document_meta(
                              doc_id, author, source_name, updated_at, quality_score,
                              next_refresh_at, entity_refs
                            ) VALUES(?,?,?,?,?,?,?)
                            ON CONFLICT(doc_id) DO UPDATE SET
-                             author=excluded.author,
-                             source_name=excluded.source_name,
+                             author=COALESCE(document_meta.author, excluded.author),
+                             source_name=COALESCE(document_meta.source_name, excluded.source_name),
                              updated_at=excluded.updated_at,
-                             quality_score=excluded.quality_score,
+                             quality_score=MAX(document_meta.quality_score, excluded.quality_score),
                              next_refresh_at=excluded.next_refresh_at""",
                         (
                             doc_id,
@@ -204,7 +289,10 @@ def persist_storable_live_items(
                             json.dumps([], ensure_ascii=False),
                         ),
                     )
-                stats["indexed"] += 1
+                if existing is not None and final_text == str(existing["body"]):
+                    stats["preserved"] += 1
+                else:
+                    stats["indexed"] += 1
             elif outcome == "blocked":
                 stats["skipped_license"] += 1
     return stats
@@ -232,6 +320,7 @@ def run_expansion_pipeline(
         "paused": False,
         "jobs_processed": 0,
         "indexed": 0,
+        "preserved": 0,
         "skipped_license": 0,
         "skipped_consent": 0,
         "duplicates": 0,
@@ -314,12 +403,19 @@ def run_expansion_pipeline(
                 fallback_lang=str(job["lang"] or "en"),
                 now=ts,
             )
-            for k in ("indexed", "skipped_license", "duplicates", "discovered_sources"):
+            for k in (
+                "indexed",
+                "preserved",
+                "skipped_license",
+                "duplicates",
+                "discovered_sources",
+            ):
                 stats[k] += saved[k]
 
         with db:
             db.execute(
-                "UPDATE expansion_jobs SET status=?, last_reason=?, updated_at=? WHERE id=?",
+                "UPDATE expansion_jobs SET status=?, consented=0, last_reason=?, updated_at=? "
+                "WHERE id=?",
                 (
                     "done" if job_ok else "failed",
                     "" if job_ok else (last_err or "no-enabled-provider")[:64],
