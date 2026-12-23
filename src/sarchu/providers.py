@@ -18,13 +18,14 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import urlencode
 
 from .connectivity import ConnectivityManager
 from .fetch import FetchError, FetchLimits, safe_fetch
 from .policy import utc_day
-from .store import canonical
+from .store import canonical, database
 
 JSON_CONTENT_TYPES = frozenset(
     {
@@ -897,38 +898,135 @@ class ResilientProviderRunner:
             data["cost_cents_used"] = 0
         return data
 
-    def _save_health(
-        self, db: sqlite3.Connection | None, provider_id: str, health: dict[str, Any]
+    def _save_health_status(
+        self,
+        db: sqlite3.Connection | None,
+        provider_id: str,
+        day: str,
+        *,
+        succeeded: bool,
+        ts: float,
+        last_error: str,
+        last_status: str,
+        circuit_failure_threshold: int,
+        circuit_cooldown_seconds: float,
     ) -> None:
+        """Update health & circuit breaker WITHOUT clobbering concurrent quota counters."""
         if db is None:
             return
-        with db:
-            db.execute(
-                """INSERT INTO provider_health(
-                     provider_id, day, calls_used, cost_cents_used, consecutive_failures,
-                     circuit_open_until, last_success_at, last_error, last_status
-                   ) VALUES(?,?,?,?,?,?,?,?,?)
-                   ON CONFLICT(provider_id) DO UPDATE SET
-                     day=excluded.day,
-                     calls_used=excluded.calls_used,
-                     cost_cents_used=excluded.cost_cents_used,
-                     consecutive_failures=excluded.consecutive_failures,
-                     circuit_open_until=excluded.circuit_open_until,
-                     last_success_at=excluded.last_success_at,
-                     last_error=excluded.last_error,
-                     last_status=excluded.last_status""",
-                (
-                    provider_id,
-                    health["day"],
-                    int(health["calls_used"]),
-                    int(health["cost_cents_used"]),
-                    int(health["consecutive_failures"]),
-                    float(health["circuit_open_until"]),
-                    health["last_success_at"],
-                    str(health["last_error"])[:128],
-                    str(health["last_status"])[:32],
-                ),
-            )
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT consecutive_failures FROM provider_health WHERE provider_id=?",
+                    (provider_id,),
+                ).fetchone()
+                if succeeded:
+                    failures = 0
+                    open_until = 0.0
+                    success_at: float | None = ts
+                else:
+                    failures = (int(row[0]) if row else 0) + 1
+                    open_until = (
+                        ts + circuit_cooldown_seconds
+                        if failures >= circuit_failure_threshold
+                        else 0.0
+                    )
+                    success_at = None
+                db.execute(
+                    """INSERT INTO provider_health(
+                         provider_id, day, calls_used, cost_cents_used, consecutive_failures,
+                         circuit_open_until, last_success_at, last_error, last_status
+                       ) VALUES(?, ?, 0, 0, ?, ?, ?, ?, ?)
+                       ON CONFLICT(provider_id) DO UPDATE SET
+                         consecutive_failures=excluded.consecutive_failures,
+                         circuit_open_until=excluded.circuit_open_until,
+                         last_success_at=COALESCE(excluded.last_success_at, provider_health.last_success_at),
+                         last_error=excluded.last_error,
+                         last_status=excluded.last_status""",
+                    (
+                        provider_id,
+                        day,
+                        failures,
+                        open_until,
+                        success_at,
+                        str(last_error)[:128],
+                        str(last_status)[:32],
+                    ),
+                )
+        except sqlite3.Error:
+            # Post-call telemetry must never erase local/live results; quota was already reserved.
+            return
+
+    def _reserve_attempt(
+        self,
+        db: sqlite3.Connection | None,
+        policy: ProviderPolicy,
+        budget: ProviderBudget | None,
+        day: str,
+        ts: float,
+    ) -> str | None:
+        """Atomically check circuit & reserve 1 call + cost BEFORE network I/O.
+
+        Returns None when reserved, or a degraded error code to abort immediately.
+        A temporary ProviderBudget can only be STRICTER than persistent SQLite usage.
+        """
+        if db is None:
+            b_calls = budget.calls_used if budget is not None else 0
+            b_cost = budget.cost_cents_used if budget is not None else 0
+            if b_calls >= policy.daily_call_limit:
+                return "live-quota-exhausted"
+            if b_cost + policy.cost_per_call_cents > policy.daily_cost_cents_limit:
+                return "live-cost-cap"
+            if budget is not None:
+                budget.calls_used += 1
+                budget.cost_cents_used += policy.cost_per_call_cents
+            return None
+
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT day, calls_used, cost_cents_used, circuit_open_until "
+                    "FROM provider_health WHERE provider_id=?",
+                    (policy.provider_id,),
+                ).fetchone()
+                if row is not None and float(row["circuit_open_until"]) > ts:
+                    return "circuit-open"
+                if row is not None and str(row["day"]) == day:
+                    p_calls = int(row["calls_used"])
+                    p_cost = int(row["cost_cents_used"])
+                else:
+                    p_calls = 0
+                    p_cost = 0
+                b_calls = budget.calls_used if budget is not None else 0
+                b_cost = budget.cost_cents_used if budget is not None else 0
+                eff_calls = max(p_calls, b_calls)
+                eff_cost = max(p_cost, b_cost)
+                if eff_calls >= policy.daily_call_limit:
+                    return "live-quota-exhausted"
+                if eff_cost + policy.cost_per_call_cents > policy.daily_cost_cents_limit:
+                    return "live-cost-cap"
+                new_calls = p_calls + 1
+                new_cost = p_cost + policy.cost_per_call_cents
+                db.execute(
+                    """INSERT INTO provider_health(
+                         provider_id, day, calls_used, cost_cents_used, consecutive_failures,
+                         circuit_open_until, last_success_at, last_error, last_status
+                       ) VALUES(?, ?, ?, ?, 0, 0.0, NULL, '', 'reserved')
+                       ON CONFLICT(provider_id) DO UPDATE SET
+                         day=excluded.day,
+                         calls_used=excluded.calls_used,
+                         cost_cents_used=excluded.cost_cents_used""",
+                    (policy.provider_id, day, new_calls, new_cost),
+                )
+        except sqlite3.Error:
+            return "quota-store-unavailable"
+
+        if budget is not None:
+            budget.calls_used += 1
+            budget.cost_cents_used += policy.cost_per_call_cents
+        return None
 
     def execute(
         self,
@@ -940,6 +1038,7 @@ class ResilientProviderRunner:
         budget: ProviderBudget | None = None,
         local_urls: set[str] | None = None,
         db: sqlite3.Connection | None = None,
+        quota_db_path: Path | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
         ts = self._clock() if now is None else float(now)
@@ -972,8 +1071,17 @@ class ResilientProviderRunner:
                 "disclosure": disclosure,
             }
 
-        health = self._load_health(db, policy.provider_id, day)
-        if float(health["circuit_open_until"]) > ts:
+        def _with_quota_db(fn: Callable[[sqlite3.Connection | None], Any]) -> Any:
+            if quota_db_path is not None:
+                try:
+                    with database(quota_db_path, write=True) as wdb:
+                        return fn(wdb)
+                except (sqlite3.Error, OSError, ValueError):
+                    return fn(None) if db is not None else "quota-store-unavailable"
+            return fn(db)
+
+        health_read = self._load_health(db, policy.provider_id, day)
+        if float(health_read["circuit_open_until"]) > ts:
             return {
                 "mode": "local",
                 "live_items": [],
@@ -985,9 +1093,12 @@ class ResilientProviderRunner:
         # Check persistent local cache strictly when policy allows storage.
         ckey = _cache_key(policy.provider_id, query)
         if db is not None and policy.allow_storage and policy.cache_ttl_seconds > 0:
-            cached_row = db.execute(
-                "SELECT payload, expires_at FROM provider_cache WHERE cache_key=?", (ckey,)
-            ).fetchone()
+            try:
+                cached_row = db.execute(
+                    "SELECT payload, expires_at FROM provider_cache WHERE cache_key=?", (ckey,)
+                ).fetchone()
+            except sqlite3.Error:
+                cached_row = None
             if cached_row is not None and float(cached_row["expires_at"]) > ts:
                 self.cache_hits += 1
                 cached_items = _deserialize_results(str(cached_row["payload"]))
@@ -996,43 +1107,41 @@ class ResilientProviderRunner:
                 )
             self.cache_misses += 1
 
-        used_calls = budget.calls_used if budget is not None else int(health["calls_used"])
-        used_cost = budget.cost_cents_used if budget is not None else int(health["cost_cents_used"])
-        if used_calls >= policy.daily_call_limit:
-            return {
-                "mode": "local",
-                "live_items": [],
-                "degraded": ["live-quota-exhausted"],
-                "cached": False,
-                "disclosure": disclosure,
-            }
-        if used_cost + policy.cost_per_call_cents > policy.daily_cost_cents_limit:
-            return {
-                "mode": "local",
-                "live_items": [],
-                "degraded": ["live-cost-cap"],
-                "cached": False,
-                "disclosure": disclosure,
-            }
-
-        # Rate limiting (per provider minimum interval).
-        with self._lock:
-            last = self._last_call_at.get(policy.provider_id, 0.0)
-            wait = (last + policy.min_interval_seconds) - ts
-            if wait > 0 and math.isfinite(wait):
-                self._sleeper(min(wait, policy.timeout_seconds))
-            self._last_call_at[policy.provider_id] = self._clock() if now is None else ts
-
         raw_items: list[LiveResult] | None = None
         last_error = ""
         last_degraded = "live-provider-failed"
         attempts = max(1, policy.max_retries + 1)
+        made_any_call = False
         for attempt in range(attempts):
-            if budget is not None:
-                budget.calls_used += 1
-                budget.cost_cents_used += policy.cost_per_call_cents
-            health["calls_used"] = int(health["calls_used"]) + 1
-            health["cost_cents_used"] = int(health["cost_cents_used"]) + policy.cost_per_call_cents
+            # Reserve quota + cost atomically BEFORE EVERY attempt (including retries).
+            if quota_db_path is not None:
+                try:
+                    with database(quota_db_path, write=True) as wdb:
+                        denial = self._reserve_attempt(wdb, policy, budget, day, ts)
+                except (sqlite3.Error, OSError, ValueError):
+                    denial = "quota-store-unavailable"
+            else:
+                denial = self._reserve_attempt(db, policy, budget, day, ts)
+            if denial is not None:
+                if not made_any_call:
+                    return {
+                        "mode": "local",
+                        "live_items": [],
+                        "degraded": [denial],
+                        "cached": False,
+                        "disclosure": disclosure,
+                    }
+                break
+
+            # Rate limiting (per provider minimum interval) ONLY after quota is reserved.
+            with self._lock:
+                last = self._last_call_at.get(policy.provider_id, 0.0)
+                wait = (last + policy.min_interval_seconds) - ts
+                if wait > 0 and math.isfinite(wait):
+                    self._sleeper(min(wait, policy.timeout_seconds))
+                self._last_call_at[policy.provider_id] = self._clock() if now is None else ts
+
+            made_any_call = True
             started = time.monotonic()
             try:
                 raw_items = provider.search(query, timeout_seconds=policy.timeout_seconds)
@@ -1068,12 +1177,19 @@ class ResilientProviderRunner:
                 self._sleeper(backoff + jitter)
 
         if raw_items is None:
-            health["consecutive_failures"] = int(health["consecutive_failures"]) + 1
-            health["last_error"] = last_error
-            health["last_status"] = last_degraded
-            if int(health["consecutive_failures"]) >= policy.circuit_failure_threshold:
-                health["circuit_open_until"] = ts + policy.circuit_cooldown_seconds
-            self._save_health(db, policy.provider_id, health)
+            _with_quota_db(
+                lambda wdb: self._save_health_status(
+                    wdb,
+                    policy.provider_id,
+                    day,
+                    succeeded=False,
+                    ts=ts,
+                    last_error=last_error,
+                    last_status=last_degraded,
+                    circuit_failure_threshold=policy.circuit_failure_threshold,
+                    circuit_cooldown_seconds=policy.circuit_cooldown_seconds,
+                )
+            )
             if self._connectivity is not None:
                 self._connectivity.record_failure(policy.provider_id, error=last_error, now=ts)
             return {
@@ -1085,36 +1201,47 @@ class ResilientProviderRunner:
             }
 
         validated = _validate_results(raw_items)
-        health["consecutive_failures"] = 0
-        health["circuit_open_until"] = 0.0
-        health["last_success_at"] = ts
-        health["last_error"] = ""
-        health["last_status"] = "ok"
-        self._save_health(db, policy.provider_id, health)
+        _with_quota_db(
+            lambda wdb: self._save_health_status(
+                wdb,
+                policy.provider_id,
+                day,
+                succeeded=True,
+                ts=ts,
+                last_error="",
+                last_status="ok",
+                circuit_failure_threshold=policy.circuit_failure_threshold,
+                circuit_cooldown_seconds=policy.circuit_cooldown_seconds,
+            )
+        )
         if self._connectivity is not None:
             self._connectivity.record_success(policy.provider_id, now=ts)
 
         # Store in provider_cache STRICTLY when policy AND every cached item permit storage.
         storable_items = [item for item in validated if policy.allow_storage and item.storable]
-        if (
-            db is not None
-            and policy.allow_storage
-            and policy.cache_ttl_seconds > 0
-            and storable_items
-        ):
-            with db:
-                db.execute(
-                    """INSERT OR REPLACE INTO provider_cache(
-                         cache_key, provider_id, payload, expires_at, created_at
-                       ) VALUES(?, ?, ?, ?, ?)""",
-                    (
-                        ckey,
-                        policy.provider_id,
-                        _serialize_results(storable_items),
-                        ts + policy.cache_ttl_seconds,
-                        ts,
-                    ),
-                )
+        if policy.allow_storage and policy.cache_ttl_seconds > 0 and storable_items:
+
+            def _write_cache(wdb: sqlite3.Connection | None) -> None:
+                if wdb is None:
+                    return
+                try:
+                    with wdb:
+                        wdb.execute(
+                            """INSERT OR REPLACE INTO provider_cache(
+                                 cache_key, provider_id, payload, expires_at, created_at
+                               ) VALUES(?, ?, ?, ?, ?)""",
+                            (
+                                ckey,
+                                policy.provider_id,
+                                _serialize_results(storable_items),
+                                ts + policy.cache_ttl_seconds,
+                                ts,
+                            ),
+                        )
+                except sqlite3.Error:
+                    return
+
+            _with_quota_db(_write_cache)
         return self._format_output(validated, policy, local_urls or set(), disclosure, False)
 
     @staticmethod
@@ -1230,3 +1357,123 @@ def run_live_search(
     res = ResilientProviderRunner._format_output(validated, policy, local_urls, disclosure, False)
     res.pop("cached", None)
     return res
+
+
+@dataclass(frozen=True)
+class OnlineConfig:
+    """Explicit server-side administrator policy for external providers (OFF by default)."""
+
+    enabled: bool = False
+    provider_ids: tuple[str, ...] = ()
+    daily_call_limit: int = 50
+    daily_cost_cents_limit: int = 0
+    timeout_seconds: float = 5.0
+    allow_storage: bool = False
+    persist_index: bool = False
+    max_retries: int = 1
+    cache_ttl_seconds: float = 300.0
+    providers_override: tuple[tuple[LiveSearchProvider, ProviderPolicy], ...] | None = None
+
+
+def _env_bool(name: str) -> bool:
+    return os.getenv(name, "").strip().casefold() in ("1", "true", "yes", "on")
+
+
+def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, val))
+
+
+def load_online_config_from_env() -> OnlineConfig:
+    """Load explicit admin online configuration from environment (disabled by default)."""
+    if not _env_bool("SARCHU_ONLINE_ENABLED"):
+        return OnlineConfig(enabled=False)
+    raw_ids = [
+        tok.strip().casefold()
+        for tok in os.getenv("SARCHU_ONLINE_PROVIDERS", "").split(",")
+        if tok.strip()
+    ]
+    allow_storage = _env_bool("SARCHU_ONLINE_ALLOW_STORAGE")
+    persist_index = allow_storage and _env_bool("SARCHU_ONLINE_PERSIST_INDEX")
+    return OnlineConfig(
+        enabled=bool(raw_ids),
+        provider_ids=tuple(dict.fromkeys(raw_ids)),
+        daily_call_limit=_env_int("SARCHU_ONLINE_DAILY_CALL_LIMIT", 50, minimum=1, maximum=10000),
+        daily_cost_cents_limit=_env_int(
+            "SARCHU_ONLINE_DAILY_COST_CENTS_LIMIT", 0, minimum=0, maximum=100000
+        ),
+        allow_storage=allow_storage,
+        persist_index=persist_index,
+    )
+
+
+def build_online_providers(
+    config: OnlineConfig,
+) -> list[tuple[LiveSearchProvider, ProviderPolicy]]:
+    """Construct allowlisted provider connectors from explicit admin config."""
+    if not config.enabled:
+        return []
+    if config.providers_override is not None:
+        return list(config.providers_override)
+    built: list[tuple[LiveSearchProvider, ProviderPolicy]] = []
+    for raw_id in config.provider_ids:
+        pid = raw_id.strip().casefold()
+        prov: LiveSearchProvider | None = None
+        endpoint = ""
+        storage_ok = False
+        if pid.startswith("wikipedia:"):
+            lang = pid.split(":", 1)[1]
+            if re.fullmatch(r"[a-z]{2,3}", lang):
+                prov = WikipediaProvider(lang=lang)
+                endpoint = f"https://{lang}.wikipedia.org/w/api.php"
+                storage_ok = True
+        elif pid == "wikidata":
+            prov = WikidataProvider()
+            endpoint = "https://www.wikidata.org/w/api.php"
+            storage_ok = True
+        elif pid == "openalex":
+            prov = OpenAlexProvider()
+            endpoint = "https://api.openalex.org/works"
+            storage_ok = True
+        elif pid == "crossref":
+            prov = CrossrefProvider()
+            endpoint = "https://api.crossref.org/works"
+            storage_ok = True
+        elif pid == "arxiv":
+            prov = ArxivProvider()
+            endpoint = "https://export.arxiv.org/api/query"
+            storage_ok = True
+        elif pid == "europepmc":
+            prov = EuropePMCProvider()
+            endpoint = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+            storage_ok = True
+        elif pid == "pubmed":
+            prov = PubMedProvider()
+            endpoint = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+            storage_ok = True
+        elif pid == "brave" and os.getenv("BRAVE_SEARCH_API_KEY", "").strip():
+            prov = BraveSearchProvider()
+            endpoint = "https://api.search.brave.com/res/v1/web/search"
+            storage_ok = False
+        if prov is None:
+            continue
+        policy = ProviderPolicy(
+            provider_id=prov.provider_id,
+            endpoint_label=endpoint,
+            enabled=True,
+            daily_call_limit=config.daily_call_limit,
+            daily_cost_cents_limit=config.daily_cost_cents_limit,
+            cost_per_call_cents=0,
+            timeout_seconds=config.timeout_seconds,
+            allow_storage=bool(config.allow_storage and storage_ok),
+            max_retries=config.max_retries,
+            cache_ttl_seconds=config.cache_ttl_seconds,
+        )
+        built.append((prov, policy))
+    return built
