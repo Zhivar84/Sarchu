@@ -18,8 +18,14 @@ from .discovery import SuggestCache, spell_suggest, suggest_terms
 from .metrics import MetricsCollector
 from .orchestrator import orchestrate_search, orchestrate_stream
 from .policy import set_global_pause
-from .providers import ResilientProviderRunner
-from .search import Search, StaleCursor, document, related, retrieve
+from .providers import (
+    OnlineConfig,
+    ResilientProviderRunner,
+    build_online_providers,
+    load_online_config_from_env,
+)
+from .resources import get_profile
+from .search import Filters, Search, StaleCursor, document, related, retrieve
 from .sources_registry import approve_source, deny_source
 from .store import database, stats
 
@@ -35,9 +41,11 @@ class OrchestrateRequest(BaseModel):
     query: str = Field(max_length=256)
     mode: Literal["local", "online", "hybrid", "auto"] = "local"
     languages: list[str] = Field(default_factory=list, max_length=12)
+    filters: Filters = Field(default_factory=Filters)
     limit: int = Field(default=10, ge=1, le=20)
     allow_partial: bool = True
     consent: bool = False
+    apply_rerank: bool = False
     cursor: str | None = Field(default=None, max_length=96)
 
 
@@ -64,11 +72,21 @@ class AdminSourceStatusRequest(BaseModel):
     reason: str = Field(default="operator-decision", min_length=1, max_length=128)
 
 
-def create_app(path: Path) -> FastAPI:
+def create_app(
+    path: Path,
+    *,
+    online_config: OnlineConfig | None = None,
+    provider_runner: ResilientProviderRunner | None = None,
+    profile_name: str | None = None,
+) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     metrics = MetricsCollector()
     suggest_cache = SuggestCache()
-    provider_runner = ResilientProviderRunner()
+    runner = provider_runner or ResilientProviderRunner()
+    resolved_online = online_config if online_config is not None else load_online_config_from_env()
+    online_providers = build_online_providers(resolved_online)
+    online_allowed = bool(resolved_online.enabled and online_providers)
+    active_profile = get_profile(profile_name)
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -145,6 +163,11 @@ def create_app(path: Path) -> FastAPI:
                         "SELECT DISTINCT kind FROM documents ORDER BY kind LIMIT 32"
                     )
                 ],
+                "online_available": online_allowed,
+                "online_providers": [p.provider_id for p, _ in online_providers]
+                if online_allowed
+                else [],
+                "online_persist_index": bool(online_allowed and resolved_online.persist_index),
             }
 
         return read(browse)
@@ -184,6 +207,7 @@ def create_app(path: Path) -> FastAPI:
                 req = Search(
                     query=request.query,
                     languages=request.languages,
+                    filters=request.filters,
                     limit=request.limit,
                     allow_partial=request.allow_partial,
                     cursor=request.cursor,
@@ -192,9 +216,16 @@ def create_app(path: Path) -> FastAPI:
                     db,
                     req,
                     mode=request.mode,
+                    providers=online_providers if online_allowed else None,
                     consent=request.consent,
-                    online_allowed=False,
-                    runner=provider_runner,
+                    online_allowed=online_allowed,
+                    quota_db_path=path if online_allowed else None,
+                    persist_storable_to=path
+                    if (online_allowed and resolved_online.persist_index)
+                    else None,
+                    resource_profile=active_profile,
+                    apply_rerank=request.apply_rerank,
+                    runner=runner,
                 )
             except StaleCursor as exc:
                 raise HTTPException(409, "stale-cursor") from exc
@@ -203,12 +234,51 @@ def create_app(path: Path) -> FastAPI:
 
         return read(run)
 
+    @app.post("/v1/search/stream")
+    def search_stream_post(request: OrchestrateRequest):
+        """Stream phased search results via POST body so private queries never enter URLs."""
+
+        def event_gen():
+            try:
+                with database(path) as db:
+                    req = Search(
+                        query=request.query,
+                        languages=request.languages,
+                        filters=request.filters,
+                        limit=request.limit,
+                        allow_partial=request.allow_partial,
+                        cursor=request.cursor,
+                    )
+                    for phase, payload in orchestrate_stream(
+                        db,
+                        req,
+                        mode=request.mode,
+                        providers=online_providers if online_allowed else None,
+                        consent=request.consent,
+                        online_allowed=online_allowed,
+                        quota_db_path=path if online_allowed else None,
+                        persist_storable_to=path
+                        if (online_allowed and resolved_online.persist_index)
+                        else None,
+                        resource_profile=active_profile,
+                        apply_rerank=request.apply_rerank,
+                        runner=runner,
+                    ):
+                        encoded = json.dumps(payload, ensure_ascii=False)
+                        yield f"event: {phase}\ndata: {encoded}\n\n"
+            except (sqlite3.Error, OSError, ValueError) as exc:
+                err_payload = json.dumps({"detail": str(exc)}, ensure_ascii=False)
+                yield f"event: error\ndata: {err_payload}\n\n"
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
     @app.get("/v1/search/stream")
     def search_stream(
         q: Annotated[str, Query(min_length=1, max_length=256)],
         mode: Literal["local", "online", "hybrid", "auto"] = "local",
         allow_partial: bool = True,
     ):
+        # GET stream stays strictly offline/no-consent so queries with consent never travel in URLs.
         def event_gen():
             try:
                 with database(path) as db:
@@ -219,7 +289,7 @@ def create_app(path: Path) -> FastAPI:
                         mode=mode,
                         consent=False,
                         online_allowed=False,
-                        runner=provider_runner,
+                        runner=runner,
                     ):
                         encoded = json.dumps(payload, ensure_ascii=False)
                         yield f"event: {phase}\ndata: {encoded}\n\n"
@@ -252,8 +322,8 @@ def create_app(path: Path) -> FastAPI:
                 db,
                 path,
                 metrics,
-                provider_cache_hits=provider_runner.cache_hits,
-                provider_cache_misses=provider_runner.cache_misses,
+                provider_cache_hits=runner.cache_hits,
+                provider_cache_misses=runner.cache_misses,
             )
         )
 
@@ -265,8 +335,8 @@ def create_app(path: Path) -> FastAPI:
                 db,
                 path,
                 metrics,
-                provider_cache_hits=provider_runner.cache_hits,
-                provider_cache_misses=provider_runner.cache_misses,
+                provider_cache_hits=runner.cache_hits,
+                provider_cache_misses=runner.cache_misses,
             )
         )
         return HTMLResponse(render_admin_html(snap))

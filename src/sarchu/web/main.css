@@ -54,6 +54,8 @@ select{max-width:175px}
 .title{display:block;color:var(--green);font-size:1.21rem;line-height:1.7;font-weight:750;margin:4px 0;text-align:start;overflow-wrap:anywhere}
 .title:hover{text-decoration:underline}
 .meta{color:var(--muted);font-size:.82rem;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.live-badge{font-size:.75rem;padding:1px 8px;border-radius:12px;background:var(--soft);color:var(--green);font-weight:600}
+.consent-label{font-size:.82rem;color:var(--muted)}
 .hit p{font-size:.96rem;line-height:1.95;color:#334441;text-align:start;white-space:pre-line}
 aside{background:white;border:1px solid var(--line);padding:16px 20px;border-radius:16px;align-self:start}
 #suggestions button,.similar{display:flex;align-items:center;justify-content:space-between;padding:10px 0;color:var(--green);border-bottom:1px solid var(--line);width:100%;gap:8px;text-align:start;overflow-wrap:anywhere}

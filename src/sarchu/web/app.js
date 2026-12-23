@@ -8,7 +8,7 @@ const typeLabels = {article:"مقاله",book:"کتاب",paper:"مقالهٔ پ�
 const label = (map, key) => Object.hasOwn(map,key) ? map[key] : key;
 const modal = $("#reader");
 const historyStack = [];
-let state = null, pending = 0, pageCursor = null, readerStack = [], reading = 0;
+let state = null, pending = 0, pageCursor = null, readerStack = [], reading = 0, onlineAvailable = false;
 
 function element(tag,text,cls) {
   const el=document.createElement(tag);
@@ -36,14 +36,21 @@ async function request(path,data) {
 }
 function metadata(doc) {
   const line=element("div",undefined,"meta");
-  line.append(mixed("bdi",new URL(doc.source_url).hostname),element("span",label(languages,doc.lang)),element("span",levels[doc.content_level]));
+  const urlVal=doc.source_url||doc.url;
+  line.append(mixed("bdi",urlVal?new URL(urlVal).hostname:"—"),element("span",label(languages,doc.lang)),element("span",levels[doc.content_level]||doc.content_level||"مشخصات"));
+  if(doc.origin_mode==="live") line.append(element("span","آنلاین","live-badge"));
   if(doc.fetched_at) line.append(element("span","دریافت "+new Date(doc.fetched_at).toLocaleDateString("fa-IR")));
   return line;
 }
 async function browse() {
   try {
     const data=await request("/v1/explore");
-    $("#status").textContent=fa(data.count)+" سند محلی";
+    onlineAvailable=Boolean(data.online_available);
+    const consentEl=$("#consent");
+    consentEl.disabled=!onlineAvailable;
+    consentEl.checked=false;
+    if(!onlineAvailable) consentEl.parentElement.title="سرویس بیرونی توسط مدیر سرور فعال نشده است.";
+    $("#status").textContent=fa(data.count)+" سند محلی"+(onlineAvailable?" · آنلاین آماده":"");
     $("#status").classList.add("ready");
     for(const kind of data.kinds) $("#kind").add(new Option(label(typeLabels,kind),kind));
     if(data.examples.length) $("#examples").append(element("span","برای نمونه"));
@@ -60,28 +67,106 @@ async function browse() {
 }
 function start(query,topic=null) {
   if(modal.open) modal.close();
-  navigate({query,topic,language:$("#lang").value,kind:$("#kind").value,offline:$("#offline").checked,cursor:null});
+  navigate({query,topic,language:$("#lang").value,kind:$("#kind").value,offline:$("#offline").checked,mode:$("#mode").value,consent:$("#consent").checked,cursor:null});
 }
 function card(doc) {
   const hit=element("div",undefined,"hit");
-  const title=button(doc.title,()=>read(doc.id),"title");
-  title.dir="auto";
-  hit.append(metadata(doc),title);
+  if(doc.origin_mode==="live" || !doc.id){
+    const link=element("a",doc.title,"title");
+    link.href=doc.url||doc.source_url;
+    link.target="_blank";
+    link.rel="noreferrer";
+    link.dir="auto";
+    hit.append(metadata(doc),link);
+  } else {
+    const title=button(doc.title,()=>read(doc.id),"title");
+    title.dir="auto";
+    hit.append(metadata(doc),title);
+  }
   if(doc.snippet) hit.append(mixed("p",doc.snippet));
   return hit;
 }
+function renderResult(data,op) {
+  if(op!==pending) return;
+  const report=$("#report"),list=$("#list"),pages=$(".pager");
+  list.replaceChildren();
+  pages.replaceChildren();
+  pageCursor=data.next_cursor;
+  report.replaceChildren(element("span",state.topic?"موضوع ":"نتایج برای "),mixed("bdi",state.topic||state.query),element("span"," · "+fa(data.timing_ms.total)+" میلی‌ثانیه"));
+  if(data.phase==="local" && state.mode==="auto" && state.consent && onlineAvailable){
+    report.append(element("span"," · بررسی تکمیل آنلاین…"));
+  }
+  if(data.degraded && data.degraded.length){
+    const notes={"online-disabled":"سرویس بیرونی توسط مدیر سرور غیرفعال است.","consent-required":"برای جست‌وجوی بیرونی، تیک رضایت لازم است.","no-providers-configured":"ارائه‌دهندهٔ آنلاینی پیکربندی نشده است."};
+    const msg=data.degraded.map(d=>notes[d]||d).join(" · ");
+    report.append(element("p","وضعیت مکمل: "+msg));
+  }
+  if(data.retrievers && data.retrievers.includes("fts5-partial")){
+    report.append(element("p","نتیجه‌ای با همهٔ واژه‌ها پیدا نشد. این نتایج با بخشی از پرسش شما مرتبط‌اند."));
+    report.append(button("فقط با همهٔ واژه‌ها",()=>navigate({...state,strict:true,cursor:null}),"tag"));
+  }
+  if(!data.items.length){
+    if(state.strict) pages.append(button("نمایش نتایج نزدیک",()=>navigate({...state,strict:false,cursor:null})));
+    list.append(element("h2","نتیجه‌ای پیدا نشد."),element("p","عبارت کوتاه‌تری وارد کن یا فیلترها را بردار."));
+    if(state.language||state.kind||state.offline) pages.append(button("برداشتن فیلترها",()=>navigate({...state,language:"",kind:"",offline:false,cursor:null})));
+  }
+  for(const doc of data.items) list.append(card(doc));
+  if(pageCursor) pages.append(button("صفحهٔ بعد ←",()=>navigate({...state,cursor:pageCursor})));
+  if(data.truncated) pages.append(element("small","۱۰۰ نتیجهٔ اول نمایش داده شد. جست‌وجو را دقیق‌تر کن."));
+  const suggestions=$("#suggestions");
+  suggestions.replaceChildren();
+  const rel=data.related||[];
+  $("aside").hidden=!rel.length;
+  for(const s of rel){
+    const b=button("",()=>start("",s.label));
+    b.append(mixed("bdi",s.label),element("small",fa(s.evidence_ids.length)+" سند"));
+    b.title="تعداد نتایج این صفحه با برچسب مشترک";
+    suggestions.append(b);
+  }
+}
+async function streamOrchestrate(body,op) {
+  const response=await fetch("/v1/search/stream",{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  if(!response.ok) throw new Error(String(response.status));
+  const reader=response.body.getReader();
+  const decoder=new TextDecoder();
+  let buf="";
+  while(true){
+    const {value,done}=await reader.read();
+    if(done) break;
+    buf+=decoder.decode(value,{stream:true});
+    const parts=buf.split("\n\n");
+    buf=parts.pop()||"";
+    for(const block of parts){
+      if(op!==pending) return;
+      const lines=block.split("\n");
+      let ev="message",payload="";
+      for(const ln of lines){
+        if(ln.startsWith("event:")) ev=ln.slice(6).trim();
+        else if(ln.startsWith("data:")) payload+=ln.slice(5).trim();
+      }
+      if(!payload) continue;
+      if(ev==="error") throw new Error("stream-error");
+      renderResult(JSON.parse(payload),op);
+    }
+  }
+}
 async function navigate(next,save=true) {
   if(state && save) historyStack.push(state);
-  state=next;
+  state={mode:"local",consent:false,...next};
   const op=++pending;
   const body={
-    query:state.query, allow_partial:!state.strict, languages:state.language?[state.language]:[],
+    query:state.query, mode:state.mode, consent:Boolean(state.consent),
+    allow_partial:!state.strict, languages:state.language?[state.language]:[],
     filters:{topic:state.topic,type:state.kind||null,available_offline:state.offline},
     cursor:state.cursor
   };
   $("#lang").value=state.language;
   $("#kind").value=state.kind;
   $("#offline").checked=state.offline;
+  $("#mode").value=state.mode;
+  $("#consent").checked=Boolean(state.consent);
   $("#q").value=state.query;
   $("#q").placeholder=state.topic?"جست‌وجوی جدید…":"نام، موضوع یا عنوان مقاله…";
   document.body.classList.add("searching");
@@ -93,30 +178,11 @@ async function navigate(next,save=true) {
   report.textContent="در حال جست‌وجو…";
   window.scrollTo(0,0);
   try {
-    const data=await request("/v1/search",body);
-    if(op!==pending) return;
-    pageCursor=data.next_cursor;
-    report.replaceChildren(element("span",state.topic?"موضوع ":"نتایج برای "),mixed("bdi",state.topic||state.query),element("span"," · "+fa(data.timing_ms.total)+" میلی‌ثانیه"));
-    if(data.retrievers.includes("fts5-partial")){
-      report.append(element("p","نتیجه‌ای با همهٔ واژه‌ها پیدا نشد. این نتایج با بخشی از پرسش شما مرتبط‌اند."));
-      report.append(button("فقط با همهٔ واژه‌ها",()=>navigate({...state,strict:true,cursor:null}),"tag"));
-    }
-    if(!data.items.length){
-      if(state.strict) pages.append(button("نمایش نتایج نزدیک",()=>navigate({...state,strict:false,cursor:null})));
-      list.append(element("h2","در آرشیو محلی نتیجه‌ای پیدا نشد."),element("p","عبارت کوتاه‌تری وارد کن یا فیلترها را بردار."));
-      if(state.language||state.kind||state.offline) pages.append(button("برداشتن فیلترها",()=>navigate({...state,language:"",kind:"",offline:false,cursor:null})));
-    }
-    for(const doc of data.items) list.append(card(doc));
-    if(pageCursor) pages.append(button("صفحهٔ بعد ←",()=>navigate({...state,cursor:pageCursor})));
-    if(data.truncated) pages.append(element("small","۱۰۰ نتیجهٔ اول نمایش داده شد. جست‌وجو را دقیق‌تر کن."));
-    const suggestions=$("#suggestions");
-    suggestions.replaceChildren();
-    $("aside").hidden=!data.related.length;
-    for(const s of data.related){
-      const b=button("",()=>start("",s.label));
-      b.append(mixed("bdi",s.label),element("small",fa(s.evidence_ids.length)+" سند"));
-      b.title="تعداد نتایج این صفحه با برچسب مشترک";
-      suggestions.append(b);
+    if(state.mode!=="local" && !state.cursor){
+      await streamOrchestrate(body,op);
+    } else {
+      const data=await request("/v1/search/orchestrate",body);
+      renderResult(data,op);
     }
   } catch(error) {
     if(op!==pending) return;
@@ -181,14 +247,14 @@ async function read(id,remember=true) {
   }
 }
 $("#search").onsubmit=e=>{e.preventDefault();const query=$("#q").value.trim();if(query)start(query)};
-for(const filter of ["#lang","#kind","#offline"]) $(filter).onchange=()=>start(state.query,state.topic);
+for(const filter of ["#mode","#lang","#kind","#offline","#consent"]) $(filter).onchange=()=>{if(state)start(state.query,state.topic)};
 $("#back").onclick=()=>{
   if(historyStack.length) return navigate(historyStack.pop(),false);
   ++pending;state=null;
   document.body.classList.remove("searching");
   $("#results").hidden=true;
   $("#q").value="";$("#q").placeholder="نام، موضوع یا عنوان مقاله…";
-  $("#lang").value="";$("#kind").value="";$("#offline").checked=false;
+  $("#mode").value="local";$("#lang").value="";$("#kind").value="";$("#offline").checked=false;$("#consent").checked=false;
   $("#q").focus();
 };
 $("#previous").onclick=()=>{readerStack.pop();read(readerStack.at(-1),false)};

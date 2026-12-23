@@ -32,11 +32,18 @@
     <section id="results" hidden>
       <div class="toolbar">
         <button id="back">→ بازگشت</button>
+        <select id="mode" aria-label="حالت جست‌وجو">
+          <option value="local">فقط محلی</option>
+          <option value="auto">خودکار (محلی اول)</option>
+          <option value="online">آنلاین</option>
+          <option value="hybrid">ترکیبی</option>
+        </select>
         <select id="lang" aria-label="زبان سند">
           <option value="">همهٔ زبان‌ها</option><option value="fa">فارسی</option><option value="en">انگلیسی</option>
         </select>
         <select id="kind" aria-label="نوع سند"><option value="">همهٔ انواع</option></select>
         <label><input id="offline" type="checkbox"> متن ذخیره‌شده</label>
+        <label class="consent-label" title="بدون تأیید مدیر سرور و رضایت کاربر هیچ پرسشی به بیرون ارسال نمی‌شود"><input id="consent" type="checkbox"> اجازهٔ ارسال عبارت به سرویس بیرونی</label>
       </div>
       <div class="columns">
         <section>

@@ -6,11 +6,14 @@ import sys
 import time
 from pathlib import Path
 
-from .crawler import CrawlConfig, crawl_batch, recover_crawler
+from .crawler import CrawlConfig, CrawlLicenseRule, crawl_batch, recover_crawler
+from .expansion import recover_expansion_jobs, run_expansion_pipeline
 from .orchestrator import orchestrate_search
-from .policy import set_global_pause
+from .policy import configure_crawler, record_robots, set_global_pause
+from .providers import build_online_providers, load_online_config_from_env
+from .queue import enqueue
 from .resources import evaluate_resource_pressure, get_profile, sample_system_resources
-from .search import Search, retrieve
+from .search import Filters, Search, retrieve
 from .sources_registry import (
     approve_source,
     deny_source,
@@ -41,6 +44,12 @@ def main():
     orch.add_argument("query")
     orch.add_argument("--mode", choices=("local", "online", "hybrid", "auto"), default="local")
     orch.add_argument("--lang", action="append", default=[])
+    orch.add_argument("--type", dest="doc_type")
+    orch.add_argument("--topic")
+    orch.add_argument("--offline", action="store_true")
+    orch.add_argument("--strict", action="store_true")
+    orch.add_argument("--rerank", action="store_true")
+    orch.add_argument("--limit", type=int, default=10)
     orch.add_argument("--consent", action="store_true")
 
     sources_cmd = commands.add_parser("sources")
@@ -70,6 +79,34 @@ def main():
     crawl_cmd.add_argument("--max-pages", type=int, default=10)
     crawl_cmd.add_argument("--revisit-seconds", type=float, default=86400.0)
     crawl_cmd.add_argument("--profile", choices=("small", "medium", "large"))
+    crawl_cmd.add_argument(
+        "--license-rule",
+        action="append",
+        default=[],
+        help="Explicit origin=license:metadata|abstract|full_text rule",
+    )
+
+    csetup = commands.add_parser("crawl-setup")
+    csetup.add_argument("--user-agent", required=True)
+    csetup.add_argument("--max-in-flight", type=int, default=2)
+
+    crobots = commands.add_parser("crawl-robots")
+    crobots.add_argument("origin")
+    crobots.add_argument("--status", type=int, default=200)
+    crobots.add_argument("--file", type=Path)
+    crobots.add_argument("--body", default="")
+
+    cseed = commands.add_parser("crawl-seed")
+    cseed.add_argument("url")
+    cseed.add_argument("--kind", choices=("page", "feed", "sitemap"), default="page")
+    cseed.add_argument("--priority", type=int, default=0)
+
+    exp_cmd = commands.add_parser("expand")
+    exp_cmd.add_argument("--max-jobs", type=int, default=3)
+    exp_cmd.add_argument("--recover", action="store_true")
+    exp_cmd.add_argument("--consent", action="store_true")
+    exp_cmd.add_argument("--allow-full-text", action="store_true")
+    exp_cmd.add_argument("--profile", choices=("small", "medium", "large"))
 
     ctrl_cmd = commands.add_parser("crawl-control")
     ctrl_cmd.add_argument("control", choices=("pause", "resume", "recover"))
@@ -107,12 +144,31 @@ def main():
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 return 0
             if args.action == "orchestrate":
+                online_cfg = load_online_config_from_env()
+                online_provs = build_online_providers(online_cfg)
+                online_ok = bool(online_cfg.enabled and online_provs)
                 result = orchestrate_search(
                     db,
-                    Search(query=args.query, languages=args.lang),
+                    Search(
+                        query=args.query,
+                        languages=args.lang,
+                        filters=Filters(
+                            type=args.doc_type,
+                            topic=args.topic,
+                            available_offline=args.offline,
+                        ),
+                        limit=max(1, min(20, args.limit)),
+                        allow_partial=not args.strict,
+                    ),
                     mode=args.mode,
+                    providers=online_provs if online_ok else None,
                     consent=args.consent,
-                    online_allowed=False,
+                    online_allowed=online_ok,
+                    quota_db_path=args.db if online_ok else None,
+                    persist_storable_to=args.db
+                    if (online_ok and online_cfg.persist_index)
+                    else None,
+                    apply_rerank=args.rerank,
                 )
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 return 0
@@ -164,12 +220,82 @@ def main():
                     result = {"paused": args.control == "pause", "reason": args.reason}
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 return 0
+            if args.action == "crawl-setup":
+                configure_crawler(
+                    db,
+                    user_agent=args.user_agent,
+                    max_global_in_flight=args.max_in_flight,
+                    now=time.time(),
+                )
+                print(
+                    json.dumps(
+                        {"user_agent": args.user_agent, "max_in_flight": args.max_in_flight},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return 0
+            if args.action == "crawl-robots":
+                body = args.file.read_text(encoding="utf-8") if args.file is not None else args.body
+                record_robots(
+                    db,
+                    args.origin,
+                    status=args.status,
+                    body=body,
+                    fetched_at=time.time(),
+                )
+                print(json.dumps({"origin": args.origin, "status": args.status}, indent=2))
+                return 0
+            if args.action == "crawl-seed":
+                res = enqueue(db, args.url, kind=args.kind, priority=args.priority, now=time.time())
+                print(
+                    json.dumps(
+                        {"accepted": res.accepted, "reason": res.reason, "url": res.url},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+                return 0 if res.accepted else 1
+            if args.action == "expand":
+                recovered = recover_expansion_jobs(db, now=time.time()) if args.recover else 0
+                online_cfg = load_online_config_from_env()
+                online_provs = build_online_providers(online_cfg)
+                profile = get_profile(args.profile)
+                out = run_expansion_pipeline(
+                    db,
+                    providers=online_provs if online_cfg.enabled else [],
+                    db_path=args.db,
+                    profile=profile,
+                    max_jobs=max(1, args.max_jobs),
+                    allow_full_text=args.allow_full_text,
+                    consent=args.consent,
+                    respect_crawl_pause=True,
+                )
+                out["recovered"] = recovered
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+                return 0
             if args.action == "crawl":
                 profile = get_profile(args.profile)
+                license_rules: dict[str, CrawlLicenseRule] = {}
+                for raw_rule in args.license_rule:
+                    if "=" not in raw_rule or ":" not in raw_rule:
+                        raise ValueError("invalid-license-rule")
+                    org, rest = raw_rule.split("=", 1)
+                    lic_label, level = rest.rsplit(":", 1)
+                    level = level.strip().casefold()
+                    if level not in ("metadata", "abstract", "full_text"):
+                        raise ValueError("invalid-license-rule")
+                    license_rules[org.strip().rstrip("/")] = CrawlLicenseRule(
+                        license_label=lic_label.strip(),
+                        allow_full_text=(level == "full_text"),
+                        allow_abstract=(level in ("abstract", "full_text")),
+                        allow_metadata=True,
+                    )
                 result = crawl_batch(
                     db,
                     db_path=args.db,
                     profile=profile,
+                    license_rules=license_rules,
                     config=CrawlConfig(
                         max_pages=max(1, args.max_pages),
                         revisit_seconds=args.revisit_seconds,
