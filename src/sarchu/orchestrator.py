@@ -14,9 +14,13 @@ runs only when multi-signal quality estimation finds insufficient coverage/quali
 and online access + consent are explicitly granted.
 """
 
+import hashlib
 import re
+import secrets
 import sqlite3
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -35,11 +39,163 @@ from .providers import (
 )
 from .ranking import RankingWeights, entity_knowledge_panel, rank_candidates
 from .resources import ResourceProfile, evaluate_resource_pressure, sample_system_resources
-from .search import Search, parse, retrieve
+from .search import WINDOW, AllOf, Search, StaleCursor, document, parse, retrieve
 from .store import DOI, canonical, database, origin_of
 from .text import normalize
 
 SearchMode = Literal["local", "online", "hybrid", "auto"]
+
+# Bounded in-memory snapshot cursors minted strictly when a request persists its own
+# supplemental documents, bound to (post_gen, request_signature, db_key) so any later
+# independent write immediately invalidates them with StaleCursor (409).
+_MAX_CURSOR_SNAPSHOTS = 256
+_SNAPSHOT_LOCK = threading.Lock()
+_CURSOR_SNAPSHOTS: OrderedDict[str, tuple[str, str, str, tuple[int, ...], bool, list[str]]] = (
+    OrderedDict()
+)
+
+
+def _request_signature(request: Search) -> str:
+    return hashlib.sha256(request.model_dump_json(exclude={"cursor"}).encode()).hexdigest()[:16]
+
+
+def _db_identity(db: sqlite3.Connection) -> str:
+    rows = db.execute("PRAGMA database_list").fetchall()
+    for row in rows:
+        if str(row[1]) == "main":
+            return str(row[2] or "")
+    return ""
+
+
+def _capture_local_window(
+    db: sqlite3.Connection, request: Search
+) -> tuple[tuple[int, ...], bool, list[str]]:
+    """Capture the exact pre-persist ordered local IDs within WINDOW using the read snapshot."""
+    doi = request.query.lower().removeprefix("https://doi.org/")
+    exact = bool(DOI.fullmatch(doi))
+    plan = AllOf(()) if exact else parse(request.query)
+    words = [" ".join(x.tokens) for x in plan.children]
+    filters = request.filters
+    conditions: list[str] = []
+    params: list[Any] = []
+    source = "documents d"
+    order = "d.id"
+    if exact:
+        conditions.append("d.doi=?")
+        params.append(doi)
+    elif words:
+        source += " JOIN fts ON fts.rowid=d.id"
+        conditions.append("fts MATCH ?")
+        params.append(plan.render())
+        order = "bm25(fts,8.0,5.0,3.0,1.0),d.id"
+    elif not filters.topic:
+        return (), False, []
+    if filters.topic:
+        source += " JOIN topics t ON t.doc=d.id"
+        conditions.append("t.topic=?")
+        params.append(filters.topic)
+    if filters.type:
+        conditions.append("d.kind=?")
+        params.append(filters.type)
+    if filters.available_offline:
+        conditions.append("d.level!='metadata'")
+    if request.languages:
+        conditions.append("d.lang IN (" + ",".join("?" for _ in request.languages) + ")")
+        params.extend(request.languages)
+    base_sql = f"SELECT d.id FROM {source} WHERE {' AND '.join(conditions)}"
+    rows = db.execute(f"{base_sql} ORDER BY {order} LIMIT ?", (*params, WINDOW + 1)).fetchall()
+    if not rows and words and request.allow_partial:
+        from .search import _partial_match
+
+        partial = _partial_match(db, request.query, words)
+        if partial:
+            expression, words = partial
+            rows = db.execute(
+                f"{base_sql} ORDER BY bm25(fts),d.id LIMIT ?",
+                (expression, *params[1:], WINDOW + 1),
+            ).fetchall()
+    ids = tuple(int(r[0]) for r in rows[:WINDOW])
+    return ids, len(rows) > WINDOW, words
+
+
+def _store_cursor_snapshot(
+    *,
+    post_gen: str,
+    sig: str,
+    db_key: str,
+    offset: int,
+    ids: tuple[int, ...],
+    truncated: bool,
+    words: list[str],
+) -> str:
+    token = secrets.token_hex(6)
+    with _SNAPSHOT_LOCK:
+        _CURSOR_SNAPSHOTS[token] = (post_gen, sig, db_key, ids, truncated, list(words))
+        _CURSOR_SNAPSHOTS.move_to_end(token)
+        while len(_CURSOR_SNAPSHOTS) > _MAX_CURSOR_SNAPSHOTS:
+            _CURSOR_SNAPSHOTS.popitem(last=False)
+    return f"{post_gen}.{sig}.s.{offset}.{token}"
+
+
+def _read_snapshot_page(
+    db: sqlite3.Connection,
+    request: Search,
+    *,
+    mode: SearchMode,
+    started: float,
+) -> dict[str, Any] | None:
+    """Resolve a self-persist continuation cursor, raising StaleCursor on any external change."""
+    raw = request.cursor
+    if raw is None or ".s." not in raw:
+        return None
+    parts = raw.split(".")
+    if len(parts) != 5 or parts[2] != "s" or not re.fullmatch(r"[0-9]{1,3}", parts[3]):
+        raise StaleCursor("stale-cursor")
+    expected_gen, expected_sig, _, offset_str, token = parts
+    current_gen = str(db.execute("SELECT generation FROM state").fetchone()[0])
+    sig = _request_signature(request)
+    if current_gen != expected_gen or sig != expected_sig:
+        raise StaleCursor("stale-cursor")
+    offset = int(offset_str)
+    if offset < 1 or offset >= WINDOW or offset % request.limit:
+        raise StaleCursor("stale-cursor")
+    with _SNAPSHOT_LOCK:
+        entry = _CURSOR_SNAPSHOTS.get(token)
+    if entry is None:
+        raise StaleCursor("stale-cursor")
+    snap_gen, snap_sig, snap_db, ids, orig_truncated, words = entry
+    if snap_gen != current_gen or snap_sig != sig or snap_db != _db_identity(db):
+        raise StaleCursor("stale-cursor")
+    page_ids = ids[offset : offset + request.limit]
+    items: list[dict[str, Any]] = []
+    for doc_id in page_ids:
+        row = document(db, doc_id, words)
+        if row is not None:
+            if not words:
+                row["matched_by"] = ["topic"]
+            items.append(row)
+    next_offset = offset + request.limit
+    has_more = next_offset < len(ids)
+    next_cursor = (
+        f"{expected_gen}.{sig}.s.{next_offset}.{token}"
+        if (has_more and next_offset < WINDOW)
+        else None
+    )
+    return {
+        "mode": mode,
+        "index_version": current_gen,
+        "retrievers": ["fts5-snapshot" if words else "topic"],
+        "degraded": [],
+        "items": items,
+        "related": [],
+        "next_cursor": next_cursor,
+        "truncated": bool(orig_truncated and next_offset >= WINDOW),
+        "timing_ms": {
+            "retrieval": 0.0,
+            "total": round((time.monotonic() - started) * 1000.0, 3),
+        },
+    }
+
 
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]")
 _HAN_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -378,7 +534,13 @@ def orchestrate_stream(
     local_items: list[dict[str, Any]] = []
 
     # Stages 4 & 5: local retrieval (NEVER blocked by online providers; 'local' never calls net).
-    if mode == "online":
+    snap_page = _read_snapshot_page(db, request, mode=mode, started=started)
+    if snap_page is not None:
+        local_result = snap_page
+        local_items = list(local_result["items"])
+        retrievers.extend(local_result["retrievers"])
+        degraded.extend(local_result["degraded"])
+    elif mode == "online":
         local_result = {
             "mode": "online",
             "index_version": str(db.execute("SELECT generation FROM state").fetchone()[0]),
@@ -449,7 +611,8 @@ def orchestrate_stream(
     yield "local", local_payload
 
     # Stage 7: decide whether online retrieval is warranted and permitted.
-    if mode == "local":
+    # Continuing a local cursor never repeats external provider queries.
+    if mode == "local" or (request.cursor is not None and mode != "online"):
         return
     need_online = mode == "online" or (mode == "auto" and not quality.sufficient)
     if not need_online:
@@ -470,6 +633,11 @@ def orchestrate_stream(
     # Execute online providers cleanly (never breaks local results on timeout/failure).
     exec_runner = runner or ResilientProviderRunner()
     local_urls = {str(it.get("source_url", "")) for it in local_items if it.get("source_url")}
+    pre_persist_gen = str(local_payload["index_version"])
+    has_more_local = bool(local_payload.get("next_cursor"))
+    pre_window: tuple[tuple[int, ...], bool, list[str]] | None = None
+    self_persisted_gen: str | None = None
+    external_write_during_persist = False
     online_items: list[dict[str, Any]] = []
     online_used = False
     persisted_count = 0
@@ -497,8 +665,18 @@ def orchestrate_stream(
             if persist_storable_to is not None and consent and policy.allow_storage:
                 storable_only = [it for it in res["live_items"] if it.get("storable")]
                 if storable_only:
+                    if pre_window is None and has_more_local and request.cursor is None:
+                        try:
+                            pre_window = _capture_local_window(db, request)
+                        except (sqlite3.Error, ValueError):
+                            pre_window = None
                     try:
                         with database(persist_storable_to, write=True) as wdb:
+                            before_gen = str(
+                                wdb.execute("SELECT generation FROM state").fetchone()[0]
+                            )
+                            if before_gen != (self_persisted_gen or pre_persist_gen):
+                                external_write_during_persist = True
                             paused = bool(get_crawler_state(wdb)["paused"])
                             can_ingest = not paused
                             if can_ingest and resource_profile is not None:
@@ -517,7 +695,11 @@ def orchestrate_stream(
                                     fallback_lang=detected_lang,
                                     now=ts,
                                 )
-                                persisted_count += saved["indexed"]
+                                if saved["indexed"] > 0:
+                                    persisted_count += saved["indexed"]
+                                    self_persisted_gen = str(
+                                        wdb.execute("SELECT generation FROM state").fetchone()[0]
+                                    )
                     except (sqlite3.Error, OSError, ValueError):
                         degraded.append(f"{prov.provider_id}:persist-unavailable")
             filtered_live = [it for it in res["live_items"] if _matches_search_filters(it, request)]
@@ -527,12 +709,33 @@ def orchestrate_stream(
                 online_items.extend(filtered_live)
 
     # Stages 8, 9, 10: fusion, deduplication, final ranking and lossless pagination.
-    has_more_local = bool(local_payload.get("next_cursor"))
     if request.cursor is not None or (has_more_local and mode == "auto"):
         # Keep local pages strictly lossless (zero skipped/duplicated docs) while preserving cursor.
         merged_items = list(final_local)[: request.limit]
         next_cursor = local_payload.get("next_cursor")
         truncated = bool(local_payload.get("truncated", False))
+        # When THIS request persisted docs with no intervening external write, bind a snapshot
+        # cursor to post_gen so page 2 walks the exact pre-persist local ordering cleanly while
+        # any subsequent external write still triggers 409 StaleCursor.
+        if (
+            self_persisted_gen is not None
+            and self_persisted_gen != pre_persist_gen
+            and not external_write_during_persist
+            and pre_window is not None
+            and request.cursor is None
+            and pre_window[0]
+        ):
+            win_ids, win_truncated, win_words = pre_window
+            if len(win_ids) > request.limit:
+                next_cursor = _store_cursor_snapshot(
+                    post_gen=self_persisted_gen,
+                    sig=_request_signature(request),
+                    db_key=_db_identity(db),
+                    offset=request.limit,
+                    ids=win_ids,
+                    truncated=win_truncated,
+                    words=win_words,
+                )
     elif online_items:
         deduped_online = _deduplicate_items(online_items)
         merged_items = rank_candidates(
