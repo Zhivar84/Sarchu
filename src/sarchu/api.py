@@ -1,20 +1,26 @@
 """Read-only, local HTTP API. No provider calls or external documentation assets."""
 
+import json
 import sqlite3
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from .admin import build_admin_snapshot, check_admin_auth, render_admin_html
 from .discovery import SuggestCache, spell_suggest, suggest_terms
 from .metrics import MetricsCollector
+from .orchestrator import orchestrate_search, orchestrate_stream
+from .policy import set_global_pause
+from .providers import ResilientProviderRunner
 from .search import Search, StaleCursor, document, related, retrieve
+from .sources_registry import approve_source, deny_source
 from .store import database, stats
 
 
@@ -24,10 +30,45 @@ class SuggestRequest(BaseModel):
     limit: int = Field(default=8, ge=1, le=10)
 
 
+class OrchestrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    query: str = Field(max_length=256)
+    mode: Literal["local", "online", "hybrid", "auto"] = "local"
+    languages: list[str] = Field(default_factory=list, max_length=12)
+    limit: int = Field(default=10, ge=1, le=20)
+    allow_partial: bool = True
+    consent: bool = False
+    cursor: str | None = Field(default=None, max_length=96)
+
+
+class AdminPauseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    reason: str = Field(default="admin-action", min_length=1, max_length=128)
+
+
+class AdminQuotaRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    origin: str = Field(min_length=8, max_length=256)
+    daily_request_limit: int = Field(ge=0, le=100_000)
+    daily_byte_limit: int = Field(ge=0, le=10 * 1024 * 1024 * 1024)
+    min_interval_seconds: float = Field(default=5.0, ge=1.0, le=3600.0)
+
+
+class AdminSourceStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    origin: str = Field(min_length=8, max_length=256)
+    decision: Literal["approved", "denied"]
+    license_label: str = Field(default="open-license", min_length=1, max_length=128)
+    daily_request_limit: int = Field(default=100, ge=1, le=100_000)
+    daily_byte_limit: int = Field(default=10 * 1024 * 1024, ge=1024, le=10 * 1024 * 1024 * 1024)
+    reason: str = Field(default="operator-decision", min_length=1, max_length=128)
+
+
 def create_app(path: Path) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     metrics = MetricsCollector()
     suggest_cache = SuggestCache()
+    provider_runner = ResilientProviderRunner()
 
     @app.middleware("http")
     async def headers(request: Request, call_next):
@@ -135,6 +176,161 @@ def create_app(path: Path) -> FastAPI:
                 raise HTTPException(422, "invalid-query") from exc
 
         return read(run)
+
+    @app.post("/v1/search/orchestrate")
+    def search_orchestrate(request: OrchestrateRequest):
+        def run(db):
+            try:
+                req = Search(
+                    query=request.query,
+                    languages=request.languages,
+                    limit=request.limit,
+                    allow_partial=request.allow_partial,
+                    cursor=request.cursor,
+                )
+                return orchestrate_search(
+                    db,
+                    req,
+                    mode=request.mode,
+                    consent=request.consent,
+                    online_allowed=False,
+                    runner=provider_runner,
+                )
+            except StaleCursor as exc:
+                raise HTTPException(409, "stale-cursor") from exc
+            except ValueError as exc:
+                raise HTTPException(422, "invalid-query") from exc
+
+        return read(run)
+
+    @app.get("/v1/search/stream")
+    def search_stream(
+        q: Annotated[str, Query(min_length=1, max_length=256)],
+        mode: Literal["local", "online", "hybrid", "auto"] = "local",
+        allow_partial: bool = True,
+    ):
+        def event_gen():
+            try:
+                with database(path) as db:
+                    req = Search(query=q, allow_partial=allow_partial)
+                    for phase, payload in orchestrate_stream(
+                        db,
+                        req,
+                        mode=mode,
+                        consent=False,
+                        online_allowed=False,
+                        runner=provider_runner,
+                    ):
+                        encoded = json.dumps(payload, ensure_ascii=False)
+                        yield f"event: {phase}\ndata: {encoded}\n\n"
+            except (sqlite3.Error, OSError, ValueError) as exc:
+                err_payload = json.dumps({"detail": str(exc)}, ensure_ascii=False)
+                yield f"event: error\ndata: {err_payload}\n\n"
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+    def require_admin(request: Request) -> None:
+        token = request.headers.get("authorization") or request.headers.get("x-sarchu-admin-token")
+        ok, reason = check_admin_auth(token)
+        if not ok:
+            raise HTTPException(403, reason)
+
+    def write_admin(operation):
+        try:
+            with database(path, write=True) as db:
+                return operation(db)
+        except HTTPException:
+            raise
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/admin/metrics")
+    def admin_metrics(request: Request):
+        require_admin(request)
+        return read(
+            lambda db: build_admin_snapshot(
+                db,
+                path,
+                metrics,
+                provider_cache_hits=provider_runner.cache_hits,
+                provider_cache_misses=provider_runner.cache_misses,
+            )
+        )
+
+    @app.get("/admin", response_class=HTMLResponse)
+    def admin_dashboard(request: Request):
+        require_admin(request)
+        snap = read(
+            lambda db: build_admin_snapshot(
+                db,
+                path,
+                metrics,
+                provider_cache_hits=provider_runner.cache_hits,
+                provider_cache_misses=provider_runner.cache_misses,
+            )
+        )
+        return HTMLResponse(render_admin_html(snap))
+
+    @app.post("/admin/crawler/pause")
+    def admin_pause(request: Request, body: AdminPauseRequest):
+        require_admin(request)
+
+        def act(db):
+            set_global_pause(db, True, reason=body.reason, now=time.time())
+            return {"paused": True, "reason": body.reason}
+
+        return write_admin(act)
+
+    @app.post("/admin/crawler/resume")
+    def admin_resume(request: Request, body: AdminPauseRequest):
+        require_admin(request)
+
+        def act(db):
+            set_global_pause(db, False, reason=body.reason, now=time.time())
+            return {"paused": False, "reason": body.reason}
+
+        return write_admin(act)
+
+    @app.post("/admin/sources/quota")
+    def admin_quota(request: Request, body: AdminQuotaRequest):
+        require_admin(request)
+
+        def act(db):
+            with db:
+                cur = db.execute(
+                    """UPDATE sources
+                       SET daily_request_limit=?, daily_byte_limit=?, min_interval_seconds=?
+                       WHERE origin=?""",
+                    (
+                        body.daily_request_limit,
+                        body.daily_byte_limit,
+                        body.min_interval_seconds,
+                        body.origin.rstrip("/"),
+                    ),
+                )
+                if cur.rowcount != 1:
+                    raise HTTPException(404, "unknown-source")
+            return {"ok": True, "origin": body.origin.rstrip("/")}
+
+        return write_admin(act)
+
+    @app.post("/admin/sources/status")
+    def admin_source_status(request: Request, body: AdminSourceStatusRequest):
+        require_admin(request)
+
+        def act(db):
+            if body.decision == "approved":
+                return approve_source(
+                    db,
+                    body.origin,
+                    license_label=body.license_label,
+                    daily_request_limit=body.daily_request_limit,
+                    daily_byte_limit=body.daily_byte_limit,
+                    notes=body.reason,
+                )
+            return deny_source(db, body.origin, reason=body.reason)
+
+        return write_admin(act)
 
     @app.post("/v1/suggest")
     def suggest(request: SuggestRequest):
