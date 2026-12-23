@@ -20,11 +20,13 @@ import time
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
-from .expansion import record_expansion_gap
+from .expansion import persist_storable_live_items, record_expansion_gap
 from .extract import content_digest
 from .hybrid import Embedder, VectorIndex, hybrid_retrieve
+from .policy import get_crawler_state
 from .providers import (
     LiveSearchProvider,
     ProviderBudget,
@@ -32,8 +34,9 @@ from .providers import (
     ResilientProviderRunner,
 )
 from .ranking import RankingWeights, entity_knowledge_panel, rank_candidates
+from .resources import ResourceProfile, evaluate_resource_pressure, sample_system_resources
 from .search import Search, parse, retrieve
-from .store import DOI, canonical, origin_of
+from .store import DOI, canonical, database, origin_of
 from .text import normalize
 
 SearchMode = Literal["local", "online", "hybrid", "auto"]
@@ -314,6 +317,26 @@ def _deduplicate_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _matches_search_filters(item: dict[str, Any], request: Search) -> bool:
+    """Apply language, type, offline availability and topic filters to live results."""
+    if request.languages:
+        allowed_langs = {lang.casefold() for lang in request.languages}
+        if str(item.get("lang", "")).casefold() not in allowed_langs:
+            return False
+    if request.filters.type:
+        if str(item.get("type", "article")) != request.filters.type:
+            return False
+    if request.filters.available_offline:
+        if str(item.get("content_level", "metadata")) == "metadata":
+            return False
+    if request.filters.topic:
+        target_topic = normalize(request.filters.topic)
+        item_topics = {normalize(str(t)) for t in (item.get("topics") or [])}
+        if target_topic not in item_topics:
+            return False
+    return True
+
+
 def orchestrate_stream(
     db: sqlite3.Connection,
     request: Search,
@@ -324,12 +347,15 @@ def orchestrate_stream(
     providers: list[tuple[LiveSearchProvider, ProviderPolicy]] | None = None,
     runner: ResilientProviderRunner | None = None,
     budget: ProviderBudget | None = None,
+    quota_db_path: Path | None = None,
+    persist_storable_to: Path | None = None,
+    resource_profile: ResourceProfile | None = None,
     consent: bool = False,
     online_allowed: bool = False,
     thresholds: QualityThresholds = QualityThresholds(),
     weights: RankingWeights = RankingWeights(),
     record_gaps: bool = False,
-    apply_rerank: bool = True,
+    apply_rerank: bool = False,
     now_ts: float | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield phased results: local immediately (zero wait), then online supplement if triggered."""
@@ -441,26 +467,61 @@ def orchestrate_stream(
     local_urls = {str(it.get("source_url", "")) for it in local_items if it.get("source_url")}
     online_items: list[dict[str, Any]] = []
     online_used = False
+    persisted_count = 0
     for prov, policy in providers:
-        res = exec_runner.execute(
-            request.query,
-            consent=consent,
-            provider=prov,
-            policy=policy,
-            budget=budget,
-            local_urls=local_urls,
-            db=db,
-            now=ts,
-        )
+        try:
+            res = exec_runner.execute(
+                request.query,
+                consent=consent,
+                provider=prov,
+                policy=policy,
+                budget=budget,
+                local_urls=local_urls,
+                db=db,
+                quota_db_path=quota_db_path,
+                now=ts,
+            )
+        except Exception:
+            degraded.append(f"{prov.provider_id}:live-provider-failed")
+            continue
         if res["degraded"]:
             degraded.extend(f"{prov.provider_id}:{d}" for d in res["degraded"])
             continue
         if res["live_items"]:
-            online_used = True
-            retrievers.append(f"live:{prov.provider_id}")
-            online_items.extend(res["live_items"])
+            # Persist ONLY explicitly allowed storable items when operator opted into indexing.
+            if persist_storable_to is not None and consent and policy.allow_storage:
+                storable_only = [it for it in res["live_items"] if it.get("storable")]
+                if storable_only:
+                    try:
+                        with database(persist_storable_to, write=True) as wdb:
+                            paused = bool(get_crawler_state(wdb)["paused"])
+                            can_ingest = not paused
+                            if can_ingest and resource_profile is not None:
+                                pressure = evaluate_resource_pressure(
+                                    resource_profile, sample_system_resources(persist_storable_to)
+                                )
+                                can_ingest = bool(
+                                    pressure["allow_ingest"] and not pressure["pause_crawl"]
+                                )
+                            if can_ingest:
+                                saved = persist_storable_live_items(
+                                    wdb,
+                                    storable_only,
+                                    provider_id=prov.provider_id,
+                                    policy_allow_storage=policy.allow_storage,
+                                    fallback_lang=detected_lang,
+                                    now=ts,
+                                )
+                                persisted_count += saved["indexed"]
+                    except (sqlite3.Error, OSError, ValueError):
+                        degraded.append(f"{prov.provider_id}:persist-unavailable")
+            filtered_live = [it for it in res["live_items"] if _matches_search_filters(it, request)]
+            if filtered_live:
+                online_used = True
+                retrievers.append(f"live:{prov.provider_id}")
+                online_items.extend(filtered_live)
 
-    # Stages 8, 9, 10: fusion, deduplication, final ranking (preserving read page order if cursor set).
+    # Stages 8, 9, 10: fusion, deduplication, final ranking and strict limit enforcement.
     if request.cursor is not None:
         merged_items = _deduplicate_items([*final_local, *online_items])
     elif online_items:
@@ -477,7 +538,9 @@ def orchestrate_stream(
         )
         merged_items = _deduplicate_items(merged_items)
     else:
-        merged_items = final_local
+        merged_items = list(final_local)
+    merged_items = merged_items[: request.limit]
+    online_items = _deduplicate_items(online_items)[: request.limit]
 
     final_quality = estimate_quality(
         request.query,
@@ -488,7 +551,7 @@ def orchestrate_stream(
         now_ts=ts,
     )
 
-    # Stage 11: privacy-safe aggregated gap signal (never stores raw user query without consent).
+    # Stage 11: privacy-safe aggregated gap signal (never marks unconsented jobs consented).
     if (
         record_gaps
         and not final_quality.sufficient
@@ -500,14 +563,17 @@ def orchestrate_stream(
             terms = ()
         if terms and len(terms) <= 4:
             topic_key = " ".join(" ".join(t.tokens) for t in terms)
-            record_expansion_gap(
-                db,
-                topic_key,
-                lang=detected_lang,
-                consent=consent,
-                reason=",".join(final_quality.reasons)[:64] or "insufficient",
-                now=ts,
-            )
+            try:
+                record_expansion_gap(
+                    db,
+                    topic_key,
+                    lang=detected_lang,
+                    consent=consent,
+                    reason=",".join(final_quality.reasons)[:64] or "insufficient",
+                    now=ts,
+                )
+            except sqlite3.Error:
+                pass
 
     yield (
         "supplement",
@@ -516,8 +582,11 @@ def orchestrate_stream(
             "phase": "supplement",
             "online_triggered": True,
             "online_used": online_used,
+            "persisted_count": persisted_count,
             "items": merged_items,
             "live_items": online_items,
+            "next_cursor": None if online_used else local_payload.get("next_cursor"),
+            "truncated": False if online_used else local_payload.get("truncated", False),
             "quality": final_quality.to_dict(),
             "retrievers": list(dict.fromkeys(retrievers)),
             "degraded": list(dict.fromkeys(degraded)),
