@@ -776,7 +776,9 @@ def test_p4_p5_expansion_sources_and_multilingual_detection(tmp_path):
         denied = deny_source(db, "https://blocked.example", reason="no-permission")
         assert denied["status"] == "denied"
 
-        assert record_expansion_gap(db, "riemann surface", lang="en", consent=False, now=T0)
+        # Unconsented short gap stays local (never sent), while explicitly consented gap is indexed.
+        assert record_expansion_gap(db, "private topic", lang="en", consent=False, now=T0)
+        assert record_expansion_gap(db, "riemann surface", lang="en", consent=True, now=T0)
         prov = MockProvider(
             provider_id="open-mock",
             results=[
@@ -815,9 +817,12 @@ def test_p4_p5_expansion_sources_and_multilingual_detection(tmp_path):
             budget=ProviderBudget(),
             allow_full_text=False,
             allow_metadata=True,
+            consent=True,
             now=T0,
         )
         assert out["indexed"] == 1 and out["skipped_license"] == 1
+        assert out["skipped_consent"] == 1
+        assert prov.calls == ["riemann surface"]
         assert retrieve(db, Search(query="Riemann surface"))["items"]
         assert not retrieve(db, Search(query="Paid Hit"))["items"]
         meta = db.execute("SELECT quality_score, next_refresh_at FROM document_meta").fetchone()
