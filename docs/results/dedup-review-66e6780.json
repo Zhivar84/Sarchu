@@ -1,0 +1,385 @@
+{
+  "commit": "66e67806cf758e4d84709958d23fc8c482dfb3ad",
+  "environment": {
+    "platform": "Linux",
+    "python": "3.12.14",
+    "sqlite": "3.53.1",
+    "cpu_quota": 2,
+    "cgroup_memory_gib": 8,
+    "benchmark_address_space_limit_per_process_gib": 2,
+    "notes": "Single runs, overlapping workloads. Offline synthetic crawl. Existing pilot read locally, synthetic probes only. RSS high-water marks in long tests, sampled RSS in 10k."
+  },
+  "check": {
+    "pytest_passed": 137,
+    "warnings": 1,
+    "dev_correct": 21,
+    "test_correct": 9,
+    "focused_passed": 6
+  },
+  "restore": {
+    "documents": 81722,
+    "original_sqlite_bytes": true,
+    "schema": 9,
+    "questions": 16565
+  },
+  "restored_crawl": {
+    "initial": 81722,
+    "stages": [
+      {
+        "processed": 100,
+        "elapsed_s": 1.956,
+        "crawl_cpu_s": 1.074,
+        "added": 100,
+        "crawler_peak_mib": 48.21,
+        "http_p95_ms": 34.451
+      },
+      {
+        "processed": 500,
+        "elapsed_s": 6.835,
+        "crawl_cpu_s": 4.126,
+        "added": 500,
+        "crawler_peak_mib": 60.34,
+        "http_p95_ms": 26.685
+      },
+      {
+        "processed": 1000,
+        "elapsed_s": 12.728,
+        "crawl_cpu_s": 7.919,
+        "added": 1000,
+        "crawler_peak_mib": 63.59,
+        "http_p95_ms": 33.549
+      }
+    ],
+    "outcomes": {
+      "ok": 1000
+    },
+    "http": {
+      "requests": 64,
+      "errors": {},
+      "results": {
+        "empty": 11,
+        "hits": 53
+      },
+      "p50_ms": 15.494,
+      "p95_ms": 33.549,
+      "p99_ms": 38.662,
+      "max_ms": 38.6617779986409
+    },
+    "server_peak_mib": 51.72,
+    "integrity": "ok",
+    "queue": {
+      "done": 1000
+    },
+    "db_bytes": 121344000
+  },
+  "heldout": {
+    "split": "heldout",
+    "sqlite": "3.53.1",
+    "db_bytes": 117936128,
+    "documents": 81722,
+    "sources": {
+      "fa": {
+        "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+        "articles": 120,
+        "passages": 1103,
+        "answerable": 5995,
+        "excluded_unanswerable": 1981
+      },
+      "en": {
+        "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+        "articles": 48,
+        "passages": 2067,
+        "answerable": 10570,
+        "excluded_unanswerable": 0
+      }
+    },
+    "scores": {
+      "fa": {
+        "n": 4799,
+        "invalid": 339,
+        "empty": 169,
+        "partial": 3850,
+        "top1": 3853,
+        "top10": 4203,
+        "hit_at_10": 0.8758,
+        "mrr_at_10": 0.8336,
+        "latency_ms": {
+          "p50": 1.662,
+          "p95": 3.94,
+          "p99": 6.444
+        }
+      },
+      "en": {
+        "n": 8474,
+        "invalid": 70,
+        "empty": 608,
+        "partial": 7065,
+        "top1": 5088,
+        "top10": 6591,
+        "hit_at_10": 0.7778,
+        "mrr_at_10": 0.6673,
+        "latency_ms": {
+          "p50": 2.172,
+          "p95": 8.471,
+          "p99": 13.253
+        }
+      }
+    },
+    "process_peak_mib": 50.7
+  },
+  "empty_scale": {
+    "long_text_dedup": {
+      "docs": 100,
+      "total_chars": 2216900,
+      "lookups": 20,
+      "elapsed_s": 1.9724,
+      "cpu_s": 1.9665,
+      "cache_stats": {
+        "databases": 1,
+        "entries": 100,
+        "retained_docs": 100,
+        "disk_fallback_docs": 0,
+        "stored_signature_shingles": 239600,
+        "inverted_index_shingles": 239600,
+        "total_shingles": 239600,
+        "hits": 1900,
+        "misses": 100,
+        "evictions": 0,
+        "disk_fallback_reads": 0
+      }
+    },
+    "crawl_scale": {
+      "total_pages": 10000,
+      "num_hosts": 20,
+      "profile": "small",
+      "stages": [
+        {
+          "processed": 100,
+          "documents": 100,
+          "elapsed_s": 1.836,
+          "crawl_cpu_s": 0.969,
+          "db_bytes": 5054472,
+          "rss_mib": 109.16,
+          "search_p95_ms": 2.532
+        },
+        {
+          "processed": 500,
+          "documents": 500,
+          "elapsed_s": 12.433,
+          "crawl_cpu_s": 6.622,
+          "db_bytes": 7196704,
+          "rss_mib": 110.96,
+          "search_p95_ms": 2.149
+        },
+        {
+          "processed": 1000,
+          "documents": 1000,
+          "elapsed_s": 28.116,
+          "crawl_cpu_s": 16.782,
+          "db_bytes": 10208512,
+          "rss_mib": 113.97,
+          "search_p95_ms": 2.947
+        },
+        {
+          "processed": 2500,
+          "documents": 2500,
+          "elapsed_s": 82.003,
+          "crawl_cpu_s": 52.4,
+          "db_bytes": 15201536,
+          "rss_mib": 120.02,
+          "search_p95_ms": 7.214
+        },
+        {
+          "processed": 5000,
+          "documents": 5000,
+          "elapsed_s": 147.685,
+          "crawl_cpu_s": 103.081,
+          "db_bytes": 23058480,
+          "rss_mib": 122.52,
+          "search_p95_ms": 17.217
+        },
+        {
+          "processed": 7500,
+          "documents": 7500,
+          "elapsed_s": 195.19,
+          "crawl_cpu_s": 138.103,
+          "db_bytes": 30668848,
+          "rss_mib": 122.53,
+          "search_p95_ms": 35.721
+        },
+        {
+          "processed": 10000,
+          "documents": 10000,
+          "elapsed_s": 233.163,
+          "crawl_cpu_s": 162.825,
+          "db_bytes": 38476640,
+          "rss_mib": 124.11,
+          "search_p95_ms": 51.285
+        }
+      ],
+      "outcomes": {
+        "ok": 10000
+      },
+      "integrity": "ok",
+      "cache_stats": {
+        "databases": 1,
+        "entries": 500,
+        "retained_docs": 500,
+        "disk_fallback_docs": 0,
+        "stored_signature_shingles": 31500,
+        "inverted_index_shingles": 31500,
+        "total_shingles": 31500,
+        "hits": 4864751,
+        "misses": 9999,
+        "evictions": 9499,
+        "disk_fallback_reads": 0
+      }
+    }
+  },
+  "long_50": {
+    "documents": 50,
+    "words_per_doc": 6000,
+    "baseline_peak_mib": 40.7,
+    "checks": [
+      {
+        "test": "cold_exact",
+        "elapsed_s": 1.40883,
+        "cpu_s": 1.4065,
+        "peak_mib": 61.67,
+        "fallback_reads": 0,
+        "kind": "exact"
+      },
+      {
+        "test": "warm_exact",
+        "elapsed_s": 0.00751,
+        "cpu_s": 0.00753,
+        "peak_mib": 61.67,
+        "fallback_reads": 0,
+        "kind": "exact"
+      },
+      {
+        "test": "warm_unrelated",
+        "elapsed_s": 0.74686,
+        "cpu_s": 0.73656,
+        "peak_mib": 61.67,
+        "fallback_reads": 50,
+        "kind": "unique"
+      },
+      {
+        "test": "warm_near",
+        "elapsed_s": 0.68024,
+        "cpu_s": 0.67593,
+        "peak_mib": 61.67,
+        "fallback_reads": 50,
+        "kind": "near"
+      }
+    ],
+    "stats": {
+      "databases": 1,
+      "entries": 50,
+      "retained_docs": 0,
+      "disk_fallback_docs": 50,
+      "stored_signature_shingles": 0,
+      "inverted_index_shingles": 0,
+      "total_shingles": 0,
+      "hits": 150,
+      "misses": 50,
+      "evictions": 0,
+      "disk_fallback_reads": 100
+    }
+  },
+  "long_500": {
+    "documents": 500,
+    "words_per_doc": 6000,
+    "baseline_peak_mib": 44.43,
+    "checks": [
+      {
+        "test": "cold_exact",
+        "elapsed_s": 12.38188,
+        "cpu_s": 9.71678,
+        "peak_mib": 308.33,
+        "fallback_reads": 0,
+        "kind": "exact"
+      },
+      {
+        "test": "warm_exact",
+        "elapsed_s": 0.01935,
+        "cpu_s": 0.01938,
+        "peak_mib": 308.33,
+        "fallback_reads": 0,
+        "kind": "exact"
+      },
+      {
+        "test": "warm_unrelated",
+        "elapsed_s": 6.55145,
+        "cpu_s": 6.5113,
+        "peak_mib": 308.33,
+        "fallback_reads": 500,
+        "kind": "unique"
+      },
+      {
+        "test": "warm_near",
+        "elapsed_s": 5.8401,
+        "cpu_s": 5.79524,
+        "peak_mib": 308.33,
+        "fallback_reads": 500,
+        "kind": "near"
+      }
+    ],
+    "stats": {
+      "databases": 1,
+      "entries": 500,
+      "retained_docs": 0,
+      "disk_fallback_docs": 500,
+      "stored_signature_shingles": 0,
+      "inverted_index_shingles": 0,
+      "total_shingles": 0,
+      "hits": 1500,
+      "misses": 500,
+      "evictions": 0,
+      "disk_fallback_reads": 1000
+    }
+  },
+  "prior_pilot_local_probes": {
+    "documents": 98,
+    "checks": [
+      {
+        "test": "cold_short",
+        "cpu_s": 6.2873,
+        "kind": "unique",
+        "reads": 0,
+        "lang": "en",
+        "peak_mib": 135.94
+      },
+      {
+        "test": "warm_fa",
+        "cpu_s": 0.1943,
+        "kind": "unique",
+        "reads": 5,
+        "lang": "fa",
+        "peak_mib": 135.94
+      },
+      {
+        "test": "warm_en",
+        "cpu_s": 0.288,
+        "kind": "unique",
+        "reads": 11,
+        "lang": "en",
+        "peak_mib": 135.94
+      }
+    ],
+    "stats": {
+      "databases": 1,
+      "entries": 98,
+      "retained_docs": 41,
+      "disk_fallback_docs": 57,
+      "stored_signature_shingles": 104003,
+      "inverted_index_shingles": 104003,
+      "total_shingles": 104003,
+      "hits": 196,
+      "misses": 98,
+      "evictions": 0,
+      "disk_fallback_reads": 16
+    }
+  }
+}
