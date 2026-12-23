@@ -1,0 +1,286 @@
+{
+  "tested_commit": "f1671c052a0cdf45c5fc5bfb98fc0d98a9e0e530",
+  "environment": "Linux, Python 3.12.14, SQLite 3.53.1, two CPUs, 2 GiB virtual address limit per benchmark process, overlapping runs on shared host. All benchmarks offline.",
+  "official_checks": {
+    "passed": 134,
+    "dev": 21,
+    "test": 9
+  },
+  "additional_tests": {
+    "failed": 2,
+    "file": "tests/test_dedup_review.py"
+  },
+  "benchmark_snapshot": {
+    "documents": 81722,
+    "schema": 9,
+    "fa_passages": 1103,
+    "en_passages": 2067,
+    "metadata": 78552,
+    "questions": 16565,
+    "heldout": 13273,
+    "files": {
+      "passages.db": {
+        "size": 117936128,
+        "sha256": "7e641ca4604c21a94f4d814dcd369f5e3678be66fba925ca060016efb005fce8"
+      },
+      "cases.json": {
+        "size": 4078302,
+        "sha256": "1cbcdd3756c746f20e0fb4e78179c230e6c63f1a538e072b01716945f0fc00e4"
+      },
+      "sources.json": {
+        "size": 395,
+        "sha256": "f79860e48b5eb9bebd2a0ab3985ac26c73e7d9b68e36fee4e2845e2262e43946"
+      }
+    },
+    "zip_sha256": "5cbeae2591f31b375c05d4763a6148ec882bf601868c38674b3ebf9d7d4d3e61",
+    "compact_zip_sha256": "576c79f0bd00aa9273c194a85f85e109448ef3a788b3855b69ad07dcb763adc0",
+    "same_rows_after_compact_restore": 81722
+  },
+  "crawl_1k_on_snapshot": {
+    "initial": 81722,
+    "stages": [
+      {
+        "processed": 100,
+        "elapsed_s": 6.849,
+        "crawl_cpu_s": 5.234,
+        "added": 100,
+        "crawler_peak_mib": 77.19,
+        "http_p95_ms": 36.01
+      },
+      {
+        "processed": 500,
+        "elapsed_s": 27.356,
+        "crawl_cpu_s": 22.907,
+        "added": 500,
+        "crawler_peak_mib": 80.19,
+        "http_p95_ms": 39.53
+      },
+      {
+        "processed": 1000,
+        "elapsed_s": 34.182,
+        "crawl_cpu_s": 27.04,
+        "added": 1000,
+        "crawler_peak_mib": 80.19,
+        "http_p95_ms": 39.114
+      }
+    ],
+    "outcomes": {
+      "ok": 1000
+    },
+    "http": {
+      "requests": 171,
+      "errors": {},
+      "results": {
+        "empty": 30,
+        "hits": 141
+      },
+      "p50_ms": 18.96,
+      "p95_ms": 39.114,
+      "p99_ms": 72.13,
+      "max_ms": 120.5438580000191
+    },
+    "server_peak_mib": 52.05,
+    "integrity": "ok",
+    "queue": {
+      "done": 1000
+    },
+    "db_bytes": 121344000
+  },
+  "synthetic_10k_from_empty": {
+    "long_text_dedup": {
+      "docs": 100,
+      "total_chars": 2216900,
+      "lookups": 20,
+      "elapsed_s": 2.2964,
+      "cpu_s": 2.2871,
+      "cache_stats": {
+        "databases": 1,
+        "entries": 100,
+        "total_shingles": 239600,
+        "hits": 1900,
+        "misses": 100,
+        "evictions": 0
+      }
+    },
+    "crawl_scale": {
+      "total_pages": 10000,
+      "num_hosts": 20,
+      "profile": "small",
+      "stages": [
+        {
+          "processed": 100,
+          "documents": 100,
+          "elapsed_s": 2.4,
+          "crawl_cpu_s": 0.931,
+          "db_bytes": 5054472,
+          "rss_mib": 119.04,
+          "search_p95_ms": 1.955
+        },
+        {
+          "processed": 500,
+          "documents": 500,
+          "elapsed_s": 14.185,
+          "crawl_cpu_s": 7.135,
+          "db_bytes": 7196704,
+          "rss_mib": 119.18,
+          "search_p95_ms": 1.321
+        },
+        {
+          "processed": 1000,
+          "documents": 1000,
+          "elapsed_s": 31.34,
+          "crawl_cpu_s": 17.673,
+          "db_bytes": 10208512,
+          "rss_mib": 119.19,
+          "search_p95_ms": 2.301
+        },
+        {
+          "processed": 2500,
+          "documents": 2500,
+          "elapsed_s": 78.955,
+          "crawl_cpu_s": 55.249,
+          "db_bytes": 15201536,
+          "rss_mib": 120.81,
+          "search_p95_ms": 7.479
+        },
+        {
+          "processed": 5000,
+          "documents": 5000,
+          "elapsed_s": 151.422,
+          "crawl_cpu_s": 111.617,
+          "db_bytes": 22832456,
+          "rss_mib": 123.32,
+          "search_p95_ms": 35.439
+        },
+        {
+          "processed": 7500,
+          "documents": 7500,
+          "elapsed_s": 198.419,
+          "crawl_cpu_s": 145.935,
+          "db_bytes": 31096944,
+          "rss_mib": 123.32,
+          "search_p95_ms": 35.393
+        },
+        {
+          "processed": 10000,
+          "documents": 10000,
+          "elapsed_s": 257.941,
+          "crawl_cpu_s": 179.307,
+          "db_bytes": 39048096,
+          "rss_mib": 124.81,
+          "search_p95_ms": 20.149
+        }
+      ],
+      "outcomes": {
+        "ok": 10000
+      },
+      "integrity": "ok",
+      "cache_stats": {
+        "databases": 1,
+        "entries": 500,
+        "total_shingles": 31500,
+        "hits": 4864751,
+        "misses": 9999,
+        "evictions": 9499
+      }
+    }
+  },
+  "heldout_retrieve_on_snapshot": {
+    "split": "heldout",
+    "sqlite": "3.53.1",
+    "db_bytes": 117936128,
+    "documents": 81722,
+    "sources": {
+      "fa": {
+        "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+        "articles": 120,
+        "passages": 1103,
+        "answerable": 5995,
+        "excluded_unanswerable": 1981
+      },
+      "en": {
+        "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+        "articles": 48,
+        "passages": 2067,
+        "answerable": 10570,
+        "excluded_unanswerable": 0
+      }
+    },
+    "scores": {
+      "fa": {
+        "n": 4799,
+        "invalid": 339,
+        "empty": 169,
+        "partial": 3850,
+        "top1": 3853,
+        "top10": 4203,
+        "hit_at_10": 0.8758,
+        "mrr_at_10": 0.8336,
+        "latency_ms": {
+          "p50": 2.539,
+          "p95": 8.846,
+          "p99": 13.715
+        }
+      },
+      "en": {
+        "n": 8474,
+        "invalid": 70,
+        "empty": 608,
+        "partial": 7065,
+        "top1": 5088,
+        "top10": 6591,
+        "hit_at_10": 0.7778,
+        "mrr_at_10": 0.6673,
+        "latency_ms": {
+          "p50": 2.55,
+          "p95": 6.88,
+          "p99": 13.542
+        }
+      }
+    },
+    "process_peak_mib": 50.71
+  },
+  "cached_signatures_on_previous_live_98": {
+    "cold": {
+      "calls": 1,
+      "cpu_seconds": 6.78005,
+      "per_call": 6.78005,
+      "retained_shingles": 699070,
+      "stats": {
+        "databases": 1,
+        "entries": 98,
+        "total_shingles": 104003,
+        "hits": 0,
+        "misses": 98,
+        "evictions": 0
+      }
+    },
+    "warm": {
+      "calls": 10,
+      "cpu_seconds": 0.20552,
+      "per_call": 0.02055,
+      "retained_shingles": 699070,
+      "stats": {
+        "databases": 1,
+        "entries": 98,
+        "total_shingles": 104003,
+        "hits": 980,
+        "misses": 98,
+        "evictions": 0
+      }
+    },
+    "peak_rss_mib": 134.36
+  },
+  "initial_window_sql_ten_runs_mean_cpu": {
+    "previous": {
+      "last_id": 81722,
+      "with_body": 0,
+      "cpu_per_select_ms": 0.664
+    },
+    "current": {
+      "last_id": 3170,
+      "with_body": 500,
+      "cpu_per_select_ms": 28.279
+    }
+  }
+}
