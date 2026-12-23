@@ -20,8 +20,8 @@ from sarchu.providers import (
     run_live_search,
 )
 from sarchu.research import synthesize_research
-from sarchu.search import Filters, Search
-from sarchu.store import database, ingest
+from sarchu.search import WINDOW, Filters, Search, StaleCursor, retrieve
+from sarchu.store import Document, database, ingest, upsert
 
 
 def _doc(url: str, title: str, text: str, published_at: str | None = None) -> io.BytesIO:
@@ -338,3 +338,98 @@ def test_hybrid_filters_before_limit_pagination_and_related(tmp_path):
         assert deg["retrievers"] == ["fts5"]
         assert "semantic-version-mismatch" in deg["degraded"]
         assert [item["id"] for item in deg["items"]] == [59]
+
+
+def test_hybrid_window_exact_100_vs_101_and_cursor_error_paths(tmp_path):
+    cfg = VectorConfig(
+        model_id="mock", tokenizer_id="mock", pooling="mean", dimension=2, version="v1"
+    )
+
+    class OkEmbedder:
+        config = cfg
+
+        def embed(self, text: str) -> tuple[float, ...]:
+            return (1.0, 0.0)
+
+    class DownEmbedder:
+        config = cfg
+
+        def embed(self, text: str) -> tuple[float, ...]:
+            raise RuntimeError("offline")
+
+    def _run_pages(db, idx, embedder):
+        req = Search(query="Atlas", limit=20)
+        seen: list[int] = []
+        last_page: dict = {}
+        for _ in range((WINDOW + req.limit - 1) // req.limit):
+            last_page = hybrid_retrieve(
+                db, req, embedder=embedder, vector_index=idx, deadline_ms=10000
+            )
+            seen.extend(item["id"] for item in last_page["items"])
+            if last_page["next_cursor"] is None:
+                break
+            req = req.model_copy(update={"cursor": last_page["next_cursor"]})
+        return seen, last_page
+
+    idx = VectorIndex(cfg)
+    db_path = tmp_path / "win.db"
+    with database(db_path, write=True) as db, db:
+        for i in range(1, WINDOW + 1):
+            doc = Document(
+                url=f"https://example.org/w/{i}",
+                title=f"Atlas {i:03d}",
+                text="local sample",
+                lang="en",
+                license="test-only",
+                content_level="abstract",
+            )
+            assert upsert(db, doc) == "inserted"
+            idx.add(ChunkVector(i, 1, 0, "v1", (1.0, 0.0)))
+
+    with database(db_path) as db:
+        seen_100, page_100 = _run_pages(db, idx, OkEmbedder())
+        assert len(set(seen_100)) == WINDOW
+        assert page_100["next_cursor"] is None
+        assert page_100["truncated"] is False
+
+    # Adding doc 101 crosses WINDOW and must flip truncated to True.
+    with database(db_path, write=True) as db, db:
+        doc = Document(
+            url=f"https://example.org/w/{WINDOW + 1}",
+            title=f"Atlas {WINDOW + 1:03d}",
+            text="local sample",
+            lang="en",
+            license="test-only",
+            content_level="abstract",
+        )
+        assert upsert(db, doc) == "inserted"
+        idx.add(ChunkVector(WINDOW + 1, 1, 0, "v1", (1.0, 0.0)))
+
+    with database(db_path) as db:
+        seen_101, page_101 = _run_pages(db, idx, OkEmbedder())
+        assert len(set(seen_101)) == WINDOW
+        assert page_101["next_cursor"] is None
+        assert page_101["truncated"] is True
+
+        # Hybrid cursor error paths: direct lexical reuse, fallback, rrf_k change, index mutation.
+        req1 = Search(query="Atlas", limit=1)
+        h1 = hybrid_retrieve(db, req1, embedder=OkEmbedder(), vector_index=idx)
+        h_cursor = h1["next_cursor"]
+        assert h_cursor is not None and ".h." in h_cursor
+        h_follow = req1.model_copy(update={"cursor": h_cursor})
+        with pytest.raises(StaleCursor):
+            retrieve(db, h_follow)
+        with pytest.raises(StaleCursor):
+            hybrid_retrieve(db, h_follow, embedder=DownEmbedder(), vector_index=idx)
+        with pytest.raises(StaleCursor):
+            hybrid_retrieve(db, h_follow, embedder=OkEmbedder(), vector_index=idx, rrf_k=30)
+        idx.add(ChunkVector(999, 1, 0, "v1", (1.0, 0.0)))
+        with pytest.raises(StaleCursor):
+            hybrid_retrieve(db, h_follow, embedder=OkEmbedder(), vector_index=idx)
+
+        # Reverse direction: lexical cursor cannot silently switch to hybrid ranking.
+        lex1 = hybrid_retrieve(db, req1, embedder=DownEmbedder(), vector_index=idx)
+        assert lex1["retrievers"] == ["fts5"] and lex1["next_cursor"] is not None
+        lex_follow = req1.model_copy(update={"cursor": lex1["next_cursor"]})
+        with pytest.raises(StaleCursor):
+            hybrid_retrieve(db, lex_follow, embedder=OkEmbedder(), vector_index=idx)
