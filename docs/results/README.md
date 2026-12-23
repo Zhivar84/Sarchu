@@ -1,6 +1,8 @@
 # Sarchu Test & Benchmark Results
 
-Sanitized machine-readable outputs recorded on a disposable Linux x86-64 VPS
+The [bilingual passage benchmark](bilingual-passages.json) runs on a separate Linux cloud machine. See [method and limits](../PASSAGES.md).
+
+The table below lists sanitized machine-readable outputs recorded on a disposable Linux x86-64 VPS
 (`Ubuntu 22.04.5 LTS`, `2 vCPU`, `~2.5 GiB MemAvailable`, no swap,
 `Python 3.12.16`, `SQLite 3.55.0`). No host IPs, hostnames, keys or raw service
 inventories are included.
