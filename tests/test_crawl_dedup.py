@@ -172,11 +172,15 @@ def test_signature_cache_memory_bounds_oversized_fallback_and_db_swap(tmp_path):
             ),
         )
     with database(db_path) as db:
-        # Even though big_a exceeds max_indexed_shingles_per_doc, exact fallback catches near dup.
+        # Even though big_a exceeds max_indexed_shingles_per_doc, staged SQLite fallback catches near dup.
         res = cache.classify(db, _page("https://s.example/other", big_a_near, "en"))
         assert res.kind == "near" and res.matched_url == "https://s.example/big"
         st = cache.stats()
-        assert st["entries"] <= 3 and st["total_shingles"] <= 80
+        assert st["entries"] <= 3
+        assert st["stored_signature_shingles"] <= 80
+        assert st["inverted_index_shingles"] <= 80
+        assert st["disk_fallback_docs"] == 1
+        assert st["disk_fallback_reads"] >= 1
 
     # Replace DB file at the exact same path with different content (row_digest changes).
     db_path.unlink()
@@ -198,6 +202,53 @@ def test_signature_cache_memory_bounds_oversized_fallback_and_db_swap(tmp_path):
         assert (
             cache.classify(db, _page("https://s.example/check2", other_body, "en")).kind == "exact"
         )
+
+
+def test_signature_cache_multi_copy_edits_and_strict_memory_accounting(tmp_path):
+    db_path = tmp_path / "multicopy.db"
+    shared = " ".join(f"persian_english_token_{i}" for i in range(45))
+    edited = " ".join(f"revised_unique_token_{i}" for i in range(45))
+    cache = SignatureCache(max_entries=500, max_total_shingles=60, max_indexed_shingles_per_doc=60)
+    with database(db_path, write=True) as db:
+        with db:
+            for idx in (1, 2, 3):
+                upsert(
+                    db,
+                    Document(
+                        url=f"https://m.example/{idx}",
+                        title=f"Copy {idx}",
+                        lang="en",
+                        content_level="full_text",
+                        license="CC0-1.0",
+                        text=shared,
+                    ),
+                )
+        # Warm cache: doc 3 matches first (newest), only <=60 shingles retained in RAM.
+        probe = _page("https://m.example/probe", shared, "en")
+        assert cache.classify(db, probe).matched_url == "https://m.example/3"
+        st = cache.stats()
+        assert st["stored_signature_shingles"] <= 60
+        assert st["inverted_index_shingles"] <= 60
+        assert st["disk_fallback_docs"] >= 1
+
+        # Editing doc 3 moves match to doc 2; deleting doc 2 moves match to doc 1.
+        with db:
+            upsert(
+                db,
+                Document(
+                    url="https://m.example/3",
+                    title="Copy 3 Edited",
+                    lang="en",
+                    content_level="full_text",
+                    license="CC0-1.0",
+                    text=edited,
+                ),
+            )
+        assert cache.classify(db, probe).matched_url == "https://m.example/2"
+        delete(db, "https://m.example/2", reason="noindex")
+        assert cache.classify(db, probe).matched_url == "https://m.example/1"
+        delete(db, "https://m.example/1", reason="deleted")
+        assert cache.classify(db, probe).kind == "unique"
 
 
 def test_crawler_uses_cache_and_blocks_noindex_and_repost(tmp_path):
