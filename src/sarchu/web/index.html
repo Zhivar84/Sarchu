@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>سرچو | جست‌وجوی محلی</title>
+  <link rel="icon" href="/assets/mark.svg">
+  <link rel="stylesheet" href="/assets/main.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/" aria-label="خانهٔ سرچو"><img width="40" height="40" alt="" src="/assets/mark.svg"><b>Sarchu</b></a>
+    <div class="status"><span id="status">بررسی آرشیو…</span><button id="help">راهنما</button></div>
+  </header>
+  <main>
+    <section class="intro">
+      <img class="illustration" src="/assets/library.svg" width="270" height="138" alt="">
+      <h1>جست‌وجو در <em>آرشیو</em></h1>
+      <p>از یک نام یا عبارت شروع کن و به موضوع‌های مرتبط برس.</p>
+    </section>
+    <form id="search" role="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 6 6"/></svg>
+      <input id="q" dir="auto" type="search" aria-label="عبارت جست‌وجو" placeholder="نام، موضوع یا عنوان مقاله…" autocomplete="off" maxlength="256" required>
+      <button class="primary">جست‌وجو</button>
+    </form>
+    <div id="examples" class="intro chips"></div>
+    <section class="intro browse" hidden>
+      <h2>موضوع‌های آرشیو</h2>
+      <div id="topics"></div>
+    </section>
+    <section id="results" hidden>
+      <div class="toolbar">
+        <button id="back">→ بازگشت</button>
+        <select id="mode" aria-label="حالت جست‌وجو">
+          <option value="local">فقط محلی</option>
+          <option value="auto">خودکار (محلی اول)</option>
+          <option value="online">آنلاین</option>
+          <option value="hybrid">ترکیبی</option>
+        </select>
+        <select id="lang" aria-label="زبان سند">
+          <option value="">همهٔ زبان‌ها</option><option value="fa">فارسی</option><option value="en">انگلیسی</option>
+        </select>
+        <select id="kind" aria-label="نوع سند"><option value="">همهٔ انواع</option></select>
+        <label><input id="offline" type="checkbox"> متن ذخیره‌شده</label>
+        <label class="consent-label" title="بدون تأیید مدیر سرور و رضایت کاربر هیچ پرسشی به بیرون ارسال نمی‌شود"><input id="consent" type="checkbox"> اجازهٔ ارسال عبارت به سرویس بیرونی</label>
+        <label class="consent-label" title="فقط در صورت فعال‌سازی مدیر سرور و تیک جداگانه، موضوع ناکافی برای تکمیل بعدی در صف ثبت می‌شود"><input id="queue-gap" type="checkbox"> ثبت موضوع برای تکمیل بعدی</label>
+      </div>
+      <div class="columns">
+        <section>
+          <div id="report" role="status"></div>
+          <div id="list"></div>
+          <div class="pager"></div>
+        </section>
+        <aside hidden><h2>موضوع‌های مرتبط</h2><div id="suggestions"></div></aside>
+      </div>
+    </section>
+    <noscript>برای رابط جست‌وجو جاوااسکریپت مرورگر را فعال کنید.</noscript>
+  </main>
+  <footer>جست‌وجو روی نمایهٔ محلی انجام می‌شود. برای باز کردن منبع اصلی به اینترنت نیاز دارید.</footer>
+  <dialog id="reader" aria-labelledby="heading">
+    <div class="dialogbar"><button id="close" aria-label="بستن">×</button><button id="previous" hidden>سند قبلی ←</button></div>
+    <article id="article"></article>
+  </dialog>
+</body>
+</html>

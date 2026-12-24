@@ -1,0 +1,10 @@
+{
+  "p95_lexical_ms": 150,
+  "p99_lexical_ms": 350,
+  "max_error_rate": 0.005,
+  "min_free_disk_gib": 8,
+  "min_available_memory_mib": 512,
+  "max_pending_outbox_age_seconds": 3600,
+  "backup_rpo_hours": 24,
+  "restore_rto_hours": 2
+}

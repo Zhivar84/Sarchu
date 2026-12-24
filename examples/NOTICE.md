@@ -1,0 +1,3 @@
+# Demo data
+
+The 21 abstracts in [demo.jsonl](demo.jsonl) are text extracts from the Persian and English Wikipedia editions by the respective Wikipedia contributors, under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Each record links to the source revision. See “View history” on its page for the contributors. Extracts are plain text from the summary API, with markup omitted. Topic labels and alternate search terms are editorial additions for this demo. These records are sample data and carry no guarantee of accuracy or freshness. Keep attribution and the license with any redistribution.

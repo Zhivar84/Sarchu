@@ -1,0 +1,30 @@
+# Template only. Review paths, user and resource limits before enabling on a VPS.
+[Unit]
+Description=Sarchu local-first search web service
+After=network.target
+
+[Service]
+Type=simple
+User=sarchu
+Group=sarchu
+WorkingDirectory=/opt/sarchu
+Environment=SARCHU_DB=/opt/sarchu/data/sarchu.sqlite3
+ExecStart=/opt/sarchu/.venv/bin/sarchu serve --port 8790
+Restart=on-failure
+RestartSec=5
+
+# Resource guards for a 2 vCPU / 4 GiB baseline host.
+MemoryMax=768M
+CPUQuota=150%
+LimitNOFILE=4096
+
+# Hardening: read-only system, private /tmp, no privilege escalation.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/sarchu/data
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

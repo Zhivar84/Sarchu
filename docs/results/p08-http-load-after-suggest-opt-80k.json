@@ -1,0 +1,52 @@
+{
+  "ramps": {
+    "c1": {
+      "requests": 40,
+      "errors": 0,
+      "p50_ms": 5.202,
+      "p95_ms": 8.766,
+      "p99_ms": 10.594
+    },
+    "c4": {
+      "requests": 40,
+      "errors": 0,
+      "p50_ms": 15.824,
+      "p95_ms": 29.071,
+      "p99_ms": 33.311
+    },
+    "c8": {
+      "requests": 40,
+      "errors": 0,
+      "p50_ms": 31.747,
+      "p95_ms": 45.552,
+      "p99_ms": 57.839
+    }
+  },
+  "steady": {
+    "seconds": 60,
+    "requests": 300,
+    "errors": 0,
+    "error_rate": 0.0,
+    "client_p50_ms": 6.513,
+    "client_p95_ms": 10.085,
+    "client_p99_ms": 13.61
+  },
+  "server_metrics": {
+    "requests_total": 421,
+    "error_rate": 0.0,
+    "latency_ms": {
+      "p50": 4.924,
+      "p95": 26.037,
+      "p99": 36.213
+    },
+    "endpoints": {
+      "/health/live": 1,
+      "/v1/search": 360,
+      "/v1/suggest": 60
+    },
+    "statuses": {
+      "2xx": 421
+    }
+  },
+  "mem_available_mib_after": 2455
+}

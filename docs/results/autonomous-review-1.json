@@ -1,0 +1,171 @@
+{
+  "commit": "4cb172e0b013f8641b681e8ec479806d1429bdb1",
+  "environment": "Linux, Python 3.12, CPU affinity 0,1, virtual address space limit 4 GiB. One run per variant, shared host. Local functions only.",
+  "runs": {
+    "retrieve": {
+      "split": "heldout",
+      "sqlite": "3.53.1",
+      "db_bytes": 117936128,
+      "documents": 81722,
+      "sources": {
+        "fa": {
+          "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+          "articles": 120,
+          "passages": 1103,
+          "answerable": 5995,
+          "excluded_unanswerable": 1981
+        },
+        "en": {
+          "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+          "articles": 48,
+          "passages": 2067,
+          "answerable": 10570,
+          "excluded_unanswerable": 0
+        }
+      },
+      "scores": {
+        "fa": {
+          "n": 4799,
+          "invalid": 339,
+          "empty": 169,
+          "partial": 3850,
+          "top1": 3853,
+          "top10": 4203,
+          "hit_at_10": 0.8758,
+          "mrr_at_10": 0.8336,
+          "latency_ms": {
+            "p50": 1.783,
+            "p95": 3.939,
+            "p99": 6.008
+          }
+        },
+        "en": {
+          "n": 8474,
+          "invalid": 70,
+          "empty": 608,
+          "partial": 7065,
+          "top1": 5088,
+          "top10": 6591,
+          "hit_at_10": 0.7778,
+          "mrr_at_10": 0.6673,
+          "latency_ms": {
+            "p50": 1.918,
+            "p95": 3.922,
+            "p99": 5.793
+          }
+        }
+      },
+      "process_peak_mib": 50.3
+    },
+    "orchestrate_local_default": {
+      "split": "heldout",
+      "sqlite": "3.53.1",
+      "db_bytes": 117936128,
+      "documents": 81722,
+      "sources": {
+        "fa": {
+          "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+          "articles": 120,
+          "passages": 1103,
+          "answerable": 5995,
+          "excluded_unanswerable": 1981
+        },
+        "en": {
+          "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+          "articles": 48,
+          "passages": 2067,
+          "answerable": 10570,
+          "excluded_unanswerable": 0
+        }
+      },
+      "scores": {
+        "fa": {
+          "n": 4799,
+          "invalid": 339,
+          "empty": 169,
+          "partial": 3850,
+          "top1": 3530,
+          "top10": 4203,
+          "hit_at_10": 0.8758,
+          "mrr_at_10": 0.7949,
+          "latency_ms": {
+            "p50": 4.041,
+            "p95": 8.61,
+            "p99": 12.272
+          }
+        },
+        "en": {
+          "n": 8474,
+          "invalid": 70,
+          "empty": 608,
+          "partial": 7065,
+          "top1": 5028,
+          "top10": 6591,
+          "hit_at_10": 0.7778,
+          "mrr_at_10": 0.6652,
+          "latency_ms": {
+            "p50": 3.485,
+            "p95": 6.906,
+            "p99": 10.052
+          }
+        }
+      },
+      "process_peak_mib": 53.75
+    },
+    "orchestrate_local_rerank_off": {
+      "split": "heldout",
+      "sqlite": "3.53.1",
+      "db_bytes": 117936128,
+      "documents": 81722,
+      "sources": {
+        "fa": {
+          "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+          "articles": 120,
+          "passages": 1103,
+          "answerable": 5995,
+          "excluded_unanswerable": 1981
+        },
+        "en": {
+          "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+          "articles": 48,
+          "passages": 2067,
+          "answerable": 10570,
+          "excluded_unanswerable": 0
+        }
+      },
+      "scores": {
+        "fa": {
+          "n": 4799,
+          "invalid": 339,
+          "empty": 169,
+          "partial": 3850,
+          "top1": 3853,
+          "top10": 4203,
+          "hit_at_10": 0.8758,
+          "mrr_at_10": 0.8336,
+          "latency_ms": {
+            "p50": 3.025,
+            "p95": 6.006,
+            "p99": 8.577
+          }
+        },
+        "en": {
+          "n": 8474,
+          "invalid": 70,
+          "empty": 608,
+          "partial": 7065,
+          "top1": 5088,
+          "top10": 6591,
+          "hit_at_10": 0.7778,
+          "mrr_at_10": 0.6673,
+          "latency_ms": {
+            "p50": 2.97,
+            "p95": 6.237,
+            "p99": 10.137
+          }
+        }
+      },
+      "process_peak_mib": 53.56
+    }
+  }
+}

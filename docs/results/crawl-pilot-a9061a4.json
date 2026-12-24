@@ -1,0 +1,377 @@
+{
+  "commit": "a9061a4237acfcd579b91c0c5fc38b3d1a9e097b",
+  "environment": {
+    "host": "Shared Linux Cloud, Python 3.12.14, 2 CPU cgroup quota, 8 GiB host cgroup memory, 6.1 GiB free disk initially. Not a VPS measurement.",
+    "limits": "CPU affinity 0,1. Benchmark processes used a 2 GiB address-space cap per process. Runs overlapped. Host memory available to the OS was not capped at 4 GiB.",
+    "checks": {
+      "pytest": 131,
+      "prior_review_tests_included": 18,
+      "dev": 21,
+      "test": 9,
+      "chromium_mock_provider_widths": [
+        390,
+        1280
+      ]
+    }
+  },
+  "live_note": "100 fixed HTTPS seeds. Verified robots.txt and TLS via environment proxy. Built-in direct transport refused connections. No redirects, 3.1 s minimum per origin, 2 concurrent maximum, 2 MiB response cap. Full-text SQLite, no link discovery. The direct reader stayed in the initial empty SQLite transaction throughout. Its 832 results and p95 are invalid for freshness or performance and excluded from conclusions. See independent fresh-connection replay. No response bodies included.",
+  "live": {
+    "processed": 100,
+    "requests": 100,
+    "outcomes": {
+      "ok": 98,
+      "removed-404": 1,
+      "retry:failed": 1
+    },
+    "statuses": {
+      "200": 99,
+      "404": 1
+    },
+    "byte_count": 52407989,
+    "documents": 98,
+    "languages": {
+      "en": 66,
+      "fa": 32
+    },
+    "elapsed_s": 303.764,
+    "cpu_s": 237.338,
+    "peak_mib": 148.81,
+    "queries": 832,
+    "query_errors": 0,
+    "nonempty": 0,
+    "p95_ms": 14.814,
+    "integrity": "ok",
+    "database_bytes": 13352960,
+    "origin_requests": {
+      "docs.python.org": 34,
+      "en.wikipedia.org": 33,
+      "fa.wikipedia.org": 33
+    },
+    "by_origin": {
+      "docs.python.org": {
+        "min_gap_s": 3.102,
+        "errors": []
+      },
+      "en.wikipedia.org": {
+        "min_gap_s": 3.103,
+        "errors": [
+          {
+            "url": "https://en.wikipedia.org/wiki/Artificial_intelligence",
+            "status": 200,
+            "error": "FetchError"
+          }
+        ]
+      },
+      "fa.wikipedia.org": {
+        "min_gap_s": 3.151,
+        "errors": [
+          {
+            "url": "https://fa.wikipedia.org/wiki/سطح_ریمانی",
+            "status": 404,
+            "error": null
+          }
+        ]
+      }
+    },
+    "indexed_by_origin": {
+      "docs.python.org": 34,
+      "en.wikipedia.org": 32,
+      "fa.wikipedia.org": 32
+    },
+    "content_level": {
+      "full_text": 98
+    },
+    "queue": {
+      "done": 98,
+      "failed": 1,
+      "skipped": 1
+    },
+    "titles_checked": {
+      "مریم میرزاخانی": [
+        "مریم میرزاخانی - ویکی‌پدیا، دانشنامهٔ آزاد",
+        "Maryam Mirzakhani - Wikipedia"
+      ],
+      "هندسه": [
+        "هندسه - ویکی‌پدیا، دانشنامهٔ آزاد",
+        "هندسه هذلولوی - ویکی‌پدیا، دانشنامهٔ آزاد"
+      ],
+      "هوش مصنوعی": [
+        "هوش مصنوعی - ویکی‌پدیا، دانشنامهٔ آزاد",
+        "یادگیری ماشین - ویکی‌پدیا، دانشنامهٔ آزاد"
+      ],
+      "الگوریتم": [
+        "الگوریتم - ویکی‌پدیا، دانشنامهٔ آزاد",
+        "یادگیری ماشین - ویکی‌پدیا، دانشنامهٔ آزاد"
+      ],
+      "Python": [
+        "pprint — Data pretty printer — Python 3.15.3 documentation",
+        "3. An Informal Introduction to Python — Python 3.15.3 documentation"
+      ],
+      "information retrieval": [
+        "Information retrieval - Wikipedia",
+        "بازیابی اطلاعات - ویکی‌پدیا، دانشنامهٔ آزاد"
+      ],
+      "Riemann surface": [
+        "Riemann surface - Wikipedia",
+        "Bernhard Riemann - Wikipedia"
+      ],
+      "geometry": [
+        "Geometry - Wikipedia",
+        "Hyperbolic geometry - Wikipedia"
+      ]
+    }
+  },
+  "fresh_reader_replay": {
+    "steps": [
+      {
+        "written": 1,
+        "visible_in_old_snapshot": 0,
+        "visible_to_api": 1
+      },
+      {
+        "written": 10,
+        "visible_in_old_snapshot": 0,
+        "visible_to_api": 10
+      },
+      {
+        "written": 50,
+        "visible_in_old_snapshot": 0,
+        "visible_to_api": 50
+      },
+      {
+        "written": 98,
+        "visible_in_old_snapshot": 0,
+        "visible_to_api": 98
+      }
+    ],
+    "nonempty_python_queries": 98,
+    "details": "Live documents replayed as upserts on clean DB, followed by local TestClient search for python after each commit. Old reader kept open since empty DB."
+  },
+  "duplicate_check_cpu": {
+    "measurements": [
+      {
+        "documents": 10,
+        "characters": 339810,
+        "cpu_seconds": 0.356,
+        "shingles": 61976
+      },
+      {
+        "documents": 25,
+        "characters": 954605,
+        "cpu_seconds": 0.9147,
+        "shingles": 163872
+      },
+      {
+        "documents": 50,
+        "characters": 2699627,
+        "cpu_seconds": 2.9657,
+        "shingles": 433146
+      },
+      {
+        "documents": 98,
+        "characters": 4448046,
+        "cpu_seconds": 4.1342,
+        "shingles": 699070
+      }
+    ],
+    "peak_mib": 105.65
+  },
+  "offline_note": "1,000 short synthetic linked pages with a simulated clock. Copied 81,722 documents. One HTTP reader, target 5 requests/s, six rotating queries. Stage stats are cumulative.",
+  "offline": {
+    "initial": 81722,
+    "stages": [
+      {
+        "processed": 100,
+        "elapsed_s": 4.698,
+        "crawl_cpu_s": 3.484,
+        "added": 100,
+        "crawler_peak_mib": 45.18,
+        "http_p95_ms": 36.294
+      },
+      {
+        "processed": 500,
+        "elapsed_s": 83.234,
+        "crawl_cpu_s": 59.962,
+        "added": 500,
+        "crawler_peak_mib": 49.43,
+        "http_p95_ms": 101.387
+      },
+      {
+        "processed": 1000,
+        "elapsed_s": 189.347,
+        "crawl_cpu_s": 159.508,
+        "added": 1000,
+        "crawler_peak_mib": 51.14,
+        "http_p95_ms": 88.012
+      }
+    ],
+    "outcomes": {
+      "ok": 1000
+    },
+    "http": {
+      "requests": 911,
+      "errors": {},
+      "results": {
+        "empty": 152,
+        "hits": 759
+      },
+      "p50_ms": 31.795,
+      "p95_ms": 88.012,
+      "p99_ms": 148.188,
+      "max_ms": 281.7347969976254
+    },
+    "server_peak_mib": 52.01,
+    "integrity": "ok",
+    "queue": {
+      "done": 1000
+    },
+    "db_bytes": 121344000
+  },
+  "qa_default_local": {
+    "split": "heldout",
+    "sqlite": "3.53.1",
+    "db_bytes": 117936128,
+    "documents": 81722,
+    "sources": {
+      "fa": {
+        "sha256": "56bda77e921c233236ce960c12ac6d99aa6a4a6d7706573e885842d37ab67396",
+        "articles": 120,
+        "passages": 1103,
+        "answerable": 5995,
+        "excluded_unanswerable": 1981
+      },
+      "en": {
+        "sha256": "95aa6a52d5d6a735563366753ca50492a658031da74f301ac5238b03966972c9",
+        "articles": 48,
+        "passages": 2067,
+        "answerable": 10570,
+        "excluded_unanswerable": 0
+      }
+    },
+    "scores": {
+      "fa": {
+        "n": 4799,
+        "invalid": 339,
+        "empty": 169,
+        "partial": 3850,
+        "top1": 3853,
+        "top10": 4203,
+        "hit_at_10": 0.8758,
+        "mrr_at_10": 0.8336,
+        "latency_ms": {
+          "p50": 3.405,
+          "p95": 7.055,
+          "p99": 10.396
+        }
+      },
+      "en": {
+        "n": 8474,
+        "invalid": 70,
+        "empty": 608,
+        "partial": 7065,
+        "top1": 5088,
+        "top10": 6591,
+        "hit_at_10": 0.7778,
+        "mrr_at_10": 0.6673,
+        "latency_ms": {
+          "p50": 3.26,
+          "p95": 6.92,
+          "p99": 9.364
+        }
+      }
+    },
+    "process_peak_mib": 53.2
+  },
+  "synthetic_index_only": {
+    "note": "Synthetic benchmark only (fixed single-target suite); not human-judged qrels or open-web quality.",
+    "stations": [
+      {
+        "dataset_kind": "synthetic",
+        "documents": 10000,
+        "content_levels": {
+          "metadata": 6000,
+          "abstract": 3000,
+          "full_text": 1000
+        },
+        "build_seconds": 3.981,
+        "docs_per_second": 2511.9,
+        "db_bytes": 8900608,
+        "bytes_per_doc": 890.1,
+        "rss_mib": 37.46,
+        "rss_note": null,
+        "cpu_load_1m": 2.48,
+        "queries_executed": 18,
+        "latency_ms": {
+          "p50": 0.658,
+          "p95": 4.524,
+          "p99": 4.524
+        },
+        "metrics": {
+          "hit_at_10": 0.8,
+          "mrr_at_10": 0.8,
+          "ndcg_at_10": 0.8,
+          "recall_at_10": 0.8,
+          "no_result_rate": 0.3333
+        }
+      },
+      {
+        "dataset_kind": "synthetic",
+        "documents": 50000,
+        "content_levels": {
+          "metadata": 30000,
+          "abstract": 15000,
+          "full_text": 5000
+        },
+        "build_seconds": 17.778,
+        "docs_per_second": 2812.5,
+        "db_bytes": 43724800,
+        "bytes_per_doc": 874.5,
+        "rss_mib": 41.39,
+        "rss_note": null,
+        "cpu_load_1m": 2.35,
+        "queries_executed": 18,
+        "latency_ms": {
+          "p50": 1.802,
+          "p95": 37.689,
+          "p99": 37.689
+        },
+        "metrics": {
+          "hit_at_10": 0.8,
+          "mrr_at_10": 0.8,
+          "ndcg_at_10": 0.8,
+          "recall_at_10": 0.8,
+          "no_result_rate": 0.3333
+        }
+      },
+      {
+        "dataset_kind": "synthetic",
+        "documents": 100000,
+        "content_levels": {
+          "metadata": 60000,
+          "abstract": 30000,
+          "full_text": 10000
+        },
+        "build_seconds": 29.314,
+        "docs_per_second": 3411.3,
+        "db_bytes": 87433216,
+        "bytes_per_doc": 874.3,
+        "rss_mib": 41.64,
+        "rss_note": null,
+        "cpu_load_1m": 1.99,
+        "queries_executed": 18,
+        "latency_ms": {
+          "p50": 3.439,
+          "p95": 43.958,
+          "p99": 43.958
+        },
+        "metrics": {
+          "hit_at_10": 0.8,
+          "mrr_at_10": 0.8,
+          "ndcg_at_10": 0.8,
+          "recall_at_10": 0.8,
+          "no_result_rate": 0.3333
+        }
+      }
+    ]
+  }
+}

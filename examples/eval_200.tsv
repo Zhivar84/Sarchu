@@ -1,0 +1,201 @@
+split	category	lang	query	expected
+dev	name_id	en	Maryam Mirzakhani	mirzakhani
+dev	name_id	fa	مریم میرزاخانی	میرزاخانی
+dev	name_id	en	Bernhard Riemann	riemann
+dev	name_id	fa	برنهارت ریمان	ریمان
+dev	name_id	en	Omar Khayyam	khayyam
+dev	name_id	fa	خیام	خیام
+dev	name_id	en	Fields Medal	fields medal
+dev	name_id	fa	مدال فیلدز	فیلدز
+dev	name_id	en	Algorithm	algorithm
+dev	name_id	fa	الگوریتم	الگوریتم
+dev	name_id	en	Hyperbolic geometry	hyperbolic
+dev	name_id	fa	هندسه هذلولوی	هذلولوی
+dev	name_id	en	Riemann surface	riemann surface
+dev	name_id	en	Information retrieval	information retrieval
+dev	name_id	fa	بازیابی اطلاعات	بازیابی
+dev	name_id	en	Web crawler	web crawler
+dev	name_id	fa	خزنده وب	خزنده
+dev	name_id	en	Search engine	search engine
+dev	name_id	fa	موتور جستجوی وب	جستجو
+dev	name_id	en	sqlite3	sqlite3
+dev	name_id	en	pathlib	pathlib
+dev	name_id	en	hashlib	hashlib
+dev	name_id	en	urllib.parse	urllib
+dev	name_id	en	json encoder	json
+dev	name_id	en	Pride and Prejudice	pride
+dev	name_id	en	Moby Dick	moby
+dev	name_id	en	Alice in Wonderland	alice
+dev	name_id	en	Frankenstein	frankenstein
+dev	name_id	en	Dracula	dracula
+dev	name_id	en	Jane Eyre	jane eyre
+dev	name_id	en	War and Peace	war and peace
+dev	name_id	en	Crime and Punishment	crime
+dev	name_id	en	The Odyssey	odyssey
+dev	name_id	en	The Iliad	iliad
+dev	name_id	en	Great Expectations	great expectations
+test	name_id	en	Hamlet	hamlet
+test	name_id	en	Macbeth	macbeth
+test	name_id	en	Othello	othello
+test	name_id	en	Don Quixote	quixote
+test	name_id	en	The Republic	republic
+test	name_id	en	The Prince	prince
+test	name_id	en	Origin of Species	origin of species
+test	name_id	en	Sherlock Holmes	sherlock
+test	name_id	en	Wuthering Heights	wuthering
+test	name_id	en	Les Miserables	miserables
+test	name_id	en	Little Women	little women
+test	name_id	en	Treasure Island	treasure island
+test	name_id	en	Gulliver Travels	gulliver
+test	name_id	en	Brave New World	brave new
+test	name_id	en	Picture of Dorian Gray	dorian gray
+dev	work_author	en	Shakespeare	shakespeare
+dev	work_author	en	Charles Dickens	dickens
+dev	work_author	en	Jane Austen	austen
+dev	work_author	en	Leo Tolstoy	tolstoy
+dev	work_author	en	Fyodor Dostoevsky	dostoevsky
+dev	work_author	en	Mark Twain	twain
+dev	work_author	en	Arthur Conan Doyle	doyle
+dev	work_author	en	Mary Shelley	shelley
+dev	work_author	en	Bram Stoker	stoker
+dev	work_author	en	Herman Melville	melville
+dev	work_author	en	Lewis Carroll	carroll
+dev	work_author	en	Charles Darwin	darwin
+dev	work_author	en	Homer	homer
+dev	work_author	en	Plato	plato
+dev	work_author	en	Jules Verne	verne
+dev	work_author	en	Victor Hugo	hugo
+dev	work_author	en	Edgar Allan Poe	poe
+dev	work_author	en	Oscar Wilde	wilde
+dev	work_author	en	Franz Kafka	kafka
+dev	work_author	en	Anton Chekhov	chekhov
+dev	work_author	en	Virginia Woolf	woolf
+dev	work_author	en	George Eliot	eliot
+dev	work_author	en	Charlotte Bronte	bronte
+dev	work_author	en	Robert Louis Stevenson	stevenson
+dev	work_author	en	H. G. Wells	wells
+dev	work_author	en	Alexander Dumas	dumas
+dev	work_author	en	Rudyard Kipling	kipling
+dev	work_author	en	Jack London	london
+test	work_author	en	quantum mechanics	quantum
+test	work_author	en	machine learning	learning
+test	work_author	en	neural network	neural
+test	work_author	en	deep learning	learning
+test	work_author	en	moduli spaces Mirzakhani	mirzakhani
+test	work_author	en	Python data structures	data structures
+test	work_author	en	Python errors exceptions	errors
+test	work_author	en	Python control flow	control flow
+test	work_author	en	Python modules tutorial	modules
+test	work_author	en	SQLite DB-API	sqlite
+test	work_author	en	JSON decoder Python	json
+test	work_author	en	Object oriented filesystem	pathlib
+dev	colloquial_spelling	fa	مريم ميرزاخاني	میرزاخانی
+dev	colloquial_spelling	fa	مریم میر زاخانی	میرزاخانی
+dev	colloquial_spelling	fa	مقاله درباره مریم میرزاخانی	میرزاخانی
+dev	colloquial_spelling	fa	زندگی نامه مریم میرزاخانی	میرزاخانی
+dev	colloquial_spelling	fa	مدال فيلدز	فیلدز
+dev	colloquial_spelling	fa	جايزه فيلدز	فیلدز
+dev	colloquial_spelling	fa	هندسه هذلولي	هذلولوی
+dev	colloquial_spelling	fa	هندسهٔ هذلولوی	هذلولوی
+dev	colloquial_spelling	fa	برنهارت ريمان	ریمان
+dev	colloquial_spelling	fa	الگوريتم چيست	الگوریتم
+dev	colloquial_spelling	fa	بازيابي اطلاعات	بازیابی
+dev	colloquial_spelling	fa	اطلاعات بازیابی	بازیابی
+dev	colloquial_spelling	fa	خزنده وب چیه	خزنده
+dev	colloquial_spelling	fa	موتور جستجو وب	جستجو
+dev	colloquial_spelling	fa	موتور جست‌وجوی وب	جستجو
+dev	colloquial_spelling	fa	موتور جست و جوی وب	جستجو
+dev	colloquial_spelling	fa	خيام نيشابوري	خیام
+dev	colloquial_spelling	fa	رباعيات خيام	خیام
+dev	colloquial_spelling	en	maryam mirzakhani	mirzakhani
+dev	colloquial_spelling	en	MARYAM MIRZAKHANI	mirzakhani
+dev	colloquial_spelling	en	info retrieval	retrieval
+dev	colloquial_spelling	en	web crawling	crawler
+dev	colloquial_spelling	en	search engines	search engine
+dev	colloquial_spelling	en	hyperbolic geom	hyperbolic
+dev	colloquial_spelling	en	riemann surfaces	riemann
+dev	colloquial_spelling	en	python sqlite	sqlite
+dev	colloquial_spelling	en	python json	json
+dev	colloquial_spelling	en	python hashlib	hashlib
+test	colloquial_spelling	en	python pathlib	pathlib
+test	colloquial_spelling	en	python urllib	urllib
+test	colloquial_spelling	en	errors and exceptions python	errors
+test	colloquial_spelling	en	control flow python	control flow
+test	colloquial_spelling	en	data structures python	data structures
+test	colloquial_spelling	en	informal introduction python	introduction
+test	colloquial_spelling	en	fields medal math	fields
+test	colloquial_spelling	en	omar khayyam poetry	khayyam
+test	colloquial_spelling	en	algorithm computer	algorithm
+test	colloquial_spelling	en	bernhard riemann math	riemann
+test	colloquial_spelling	en	quantum physics	quantum
+test	colloquial_spelling	en	machine learn	learning
+dev	cross_lingual	en	مریم میرزاخانی	mirzakhani
+dev	cross_lingual	fa	Maryam Mirzakhani	میرزاخانی
+dev	cross_lingual	en	مدال فیلدز	fields
+dev	cross_lingual	fa	Fields Medal	فیلدز
+dev	cross_lingual	en	هندسه هذلولوی	hyperbolic
+dev	cross_lingual	fa	Hyperbolic geometry	هذلولوی
+dev	cross_lingual	en	برنهارت ریمان	riemann
+dev	cross_lingual	fa	Bernhard Riemann	ریمان
+dev	cross_lingual	en	خیام	khayyam
+dev	cross_lingual	fa	Omar Khayyam	خیام
+dev	cross_lingual	en	الگوریتم	algorithm
+dev	cross_lingual	fa	Algorithm	الگوریتم
+dev	cross_lingual	en	بازیابی اطلاعات	retrieval
+dev	cross_lingual	fa	Information retrieval	بازیابی
+dev	cross_lingual	en	خزنده وب	crawler
+dev	cross_lingual	fa	Web crawler	خزنده
+dev	cross_lingual	en	موتور جستجوی وب	search
+dev	cross_lingual	fa	Search engine	جستجو
+dev	cross_lingual	en	مريم ميرزاخاني	mirzakhani
+dev	cross_lingual	en	خيام	khayyam
+dev	cross_lingual	en	الگوريتم	algorithm
+test	cross_lingual	en	بازيابي اطلاعات	retrieval
+test	cross_lingual	en	سطح ریمانی	riemann
+test	cross_lingual	fa	Riemann surface	ریمانی
+test	cross_lingual	en	هندسه نااقلیدسی	euclidean
+test	cross_lingual	fa	Non-Euclidean geometry	نااقلیدسی
+test	cross_lingual	en	مقاله میرزاخانی	mirzakhani
+test	cross_lingual	en	موتور جست و جو	search
+test	cross_lingual	fa	mirzakhani fields medal	میرزاخانی
+test	cross_lingual	fa	khayyam mathematics	خیام
+dev	time_sensitive	fa	قیمت دلار امروز	-
+dev	time_sensitive	fa	وضعیت هوای تهران امروز	-
+dev	time_sensitive	fa	اخبار فوری امروز	-
+dev	time_sensitive	en	bitcoin price today live	-
+dev	time_sensitive	en	weather tomorrow london live	-
+dev	time_sensitive	en	breaking stock market now	-
+dev	time_sensitive	en	quantum computing 2024	quantum
+dev	time_sensitive	en	machine learning 2023	learning
+dev	time_sensitive	en	Python 3 documentation	python
+dev	time_sensitive	en	sqlite3 python	sqlite3
+dev	time_sensitive	fa	نتایج فوتبال امروز	-
+dev	time_sensitive	fa	نرخ طلا امروز	-
+dev	time_sensitive	en	latest news headline today	-
+dev	time_sensitive	en	current exchange rate usd	-
+test	time_sensitive	en	election results today live	-
+test	time_sensitive	fa	ساعت پرواز الان	-
+test	time_sensitive	en	information retrieval survey	retrieval
+test	time_sensitive	en	hyperbolic geometry recent	hyperbolic
+test	time_sensitive	en	algorithm analysis	algorithm
+test	time_sensitive	en	web search engine ranking	search
+dev	ambiguous_absent	fa	یخچال هوشمند کوانتومی	-
+dev	ambiguous_absent	fa	دستور پخت غذای مریخی	-
+dev	ambiguous_absent	en	martian terraforming blueprint	-
+dev	ambiguous_absent	en	antarctic submarine tourism 2099	-
+dev	ambiguous_absent	en	unobtainium superconductor recipe	-
+dev	ambiguous_absent	fa	موتور تلپورت خانگی	-
+dev	ambiguous_absent	en	zzzzqqqq nonexistent token	-
+dev	ambiguous_absent	fa	کلمه ناموجود ساختگی تست	-
+dev	ambiguous_absent	en	atlantis postal code	-
+dev	ambiguous_absent	en	flying carpet warranty pdf	-
+dev	ambiguous_absent	en	mercury	mercury
+dev	ambiguous_absent	en	jordan	jordan
+dev	ambiguous_absent	en	python	python
+dev	ambiguous_absent	en	matrix	matrix
+test	ambiguous_absent	en	field	field
+test	ambiguous_absent	en	graph	graph
+test	ambiguous_absent	en	ring	ring
+test	ambiguous_absent	en	kernel	kernel
+test	ambiguous_absent	fa	شیر	-
+test	ambiguous_absent	fa	جردن	-

@@ -1,0 +1,40 @@
+{
+  "note": "Same Windows host, empty initial DB (81,722-doc passages.db not present locally); synthetic FA/EN fixtures, zero external network.",
+  "environment": {
+    "os": "Windows",
+    "python": "3.12.15",
+    "sqlite": "3.53.1",
+    "rss_note": "process RSS unavailable via /proc or resource module on Windows"
+  },
+  "bench_crawl_search_1000": {
+    "before": {
+      "stages": [
+        { "processed": 100, "elapsed_s": 6.906, "crawl_cpu_s": 2.719, "added": 100, "http_p95_ms": 31.0 },
+        { "processed": 500, "elapsed_s": 53.813, "crawl_cpu_s": 40.594, "added": 500, "http_p95_ms": 109.0 },
+        { "processed": 1000, "elapsed_s": 186.406, "crawl_cpu_s": 149.172, "added": 1000, "http_p95_ms": 172.0 }
+      ],
+      "http": { "requests": 843, "errors": {}, "results": { "empty": 281, "hits": 562 }, "p50_ms": 63.0, "p95_ms": 172.0, "p99_ms": 188.0, "max_ms": 360.0 },
+      "integrity": "ok",
+      "queue": { "done": 1000 },
+      "db_bytes": 3604480
+    },
+    "after": {
+      "stages": [
+        { "processed": 100, "elapsed_s": 7.375, "crawl_cpu_s": 2.812, "added": 100, "http_p95_ms": 78.0 },
+        { "processed": 500, "elapsed_s": 21.312, "crawl_cpu_s": 8.844, "added": 500, "http_p95_ms": 47.0 },
+        { "processed": 1000, "elapsed_s": 37.968, "crawl_cpu_s": 15.75, "added": 1000, "http_p95_ms": 47.0 }
+      ],
+      "http": { "requests": 182, "errors": {}, "results": { "empty": 62, "hits": 120 }, "p50_ms": 16.0, "p95_ms": 47.0, "p99_ms": 78.0, "max_ms": 94.0 },
+      "integrity": "ok",
+      "queue": { "done": 1000 },
+      "db_bytes": 3604480
+    }
+  },
+  "long_text_fa_en_dedup": {
+    "docs": 100,
+    "total_chars": 2216900,
+    "lookups": 10,
+    "before": { "elapsed_s": 12.4795, "cpu_s": 12.0156 },
+    "after": { "elapsed_s": 2.3654, "cpu_s": 2.3281 }
+  }
+}

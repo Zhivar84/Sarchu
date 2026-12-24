@@ -1,0 +1,109 @@
+{
+  "long_text_dedup": {
+    "docs": 100,
+    "total_chars": 2216900,
+    "lookups": 20,
+    "elapsed_s": 1.6915,
+    "cpu_s": 1.6406,
+    "cache_stats": {
+      "databases": 1,
+      "entries": 100,
+      "retained_docs": 100,
+      "disk_fallback_docs": 0,
+      "stored_signature_shingles": 239600,
+      "inverted_index_shingles": 239600,
+      "total_shingles": 239600,
+      "hits": 1900,
+      "misses": 100,
+      "evictions": 0,
+      "disk_fallback_reads": 0
+    }
+  },
+  "crawl_scale": {
+    "total_pages": 10000,
+    "num_hosts": 20,
+    "profile": "small",
+    "stages": [
+      {
+        "processed": 100,
+        "documents": 100,
+        "elapsed_s": 5.281,
+        "crawl_cpu_s": 0.641,
+        "db_bytes": 5054472,
+        "rss_mib": null,
+        "search_p95_ms": 1.016
+      },
+      {
+        "processed": 500,
+        "documents": 500,
+        "elapsed_s": 27.312,
+        "crawl_cpu_s": 5.844,
+        "db_bytes": 7196704,
+        "rss_mib": null,
+        "search_p95_ms": 2.009
+      },
+      {
+        "processed": 1000,
+        "documents": 1000,
+        "elapsed_s": 55.75,
+        "crawl_cpu_s": 14.859,
+        "db_bytes": 10208512,
+        "rss_mib": null,
+        "search_p95_ms": 3.057
+      },
+      {
+        "processed": 2500,
+        "documents": 2500,
+        "elapsed_s": 118.468,
+        "crawl_cpu_s": 45.562,
+        "db_bytes": 15201536,
+        "rss_mib": null,
+        "search_p95_ms": 3.195
+      },
+      {
+        "processed": 5000,
+        "documents": 5000,
+        "elapsed_s": 204.0,
+        "crawl_cpu_s": 86.844,
+        "db_bytes": 23058480,
+        "rss_mib": null,
+        "search_p95_ms": 9.468
+      },
+      {
+        "processed": 7500,
+        "documents": 7500,
+        "elapsed_s": 279.547,
+        "crawl_cpu_s": 118.047,
+        "db_bytes": 30668848,
+        "rss_mib": null,
+        "search_p95_ms": 15.921
+      },
+      {
+        "processed": 10000,
+        "documents": 10000,
+        "elapsed_s": 345.422,
+        "crawl_cpu_s": 139.422,
+        "db_bytes": 38476640,
+        "rss_mib": null,
+        "search_p95_ms": 15.39
+      }
+    ],
+    "outcomes": {
+      "ok": 10000
+    },
+    "integrity": "ok",
+    "cache_stats": {
+      "databases": 1,
+      "entries": 500,
+      "retained_docs": 500,
+      "disk_fallback_docs": 0,
+      "stored_signature_shingles": 31500,
+      "inverted_index_shingles": 31500,
+      "total_shingles": 31500,
+      "hits": 4864751,
+      "misses": 9999,
+      "evictions": 9499,
+      "disk_fallback_reads": 0
+    }
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "pg_gz_bytes": 5606223,
+  "pg_eligible_docs": 78552,
+  "openalex_docs": 1000,
+  "stations": [
+    {
+      "station_pg": 10000,
+      "openalex_inserted": 1000,
+      "documents_with_pilot": 11030,
+      "documents_after_concurrent_writes": 11530,
+      "db_bytes": 20033536,
+      "bytes_per_doc": 1816.3,
+      "wal_bytes": 3164192,
+      "import_s": 5.62,
+      "rebuild_s": 0.46,
+      "mem_available_mib": 2489,
+      "queries": {
+        "n": 100,
+        "p50_ms": 0.811,
+        "p95_ms": 1.124,
+        "p99_ms": 1.265
+      },
+      "concurrent_write_query_p95_ms": 1.536
+    },
+    {
+      "station_pg": 25000,
+      "openalex_inserted": 1000,
+      "documents_with_pilot": 26030,
+      "documents_after_concurrent_writes": 26530,
+      "db_bytes": 40435712,
+      "bytes_per_doc": 1553.4,
+      "wal_bytes": 4429032,
+      "import_s": 20.95,
+      "rebuild_s": 1.02,
+      "mem_available_mib": 2483,
+      "queries": {
+        "n": 100,
+        "p50_ms": 0.897,
+        "p95_ms": 1.686,
+        "p99_ms": 1.936
+      },
+      "concurrent_write_query_p95_ms": 2.012
+    },
+    {
+      "station_pg": 50000,
+      "openalex_inserted": 1000,
+      "documents_with_pilot": 51030,
+      "documents_after_concurrent_writes": 51530,
+      "db_bytes": 73818112,
+      "bytes_per_doc": 1446.6,
+      "wal_bytes": 7576712,
+      "import_s": 62.21,
+      "rebuild_s": 1.88,
+      "mem_available_mib": 2452,
+      "queries": {
+        "n": 100,
+        "p50_ms": 0.88,
+        "p95_ms": 1.262,
+        "p99_ms": 1.373
+      },
+      "concurrent_write_query_p95_ms": 2.192
+    },
+    {
+      "station_pg": 78552,
+      "openalex_inserted": 1000,
+      "documents_with_pilot": 79582,
+      "documents_after_concurrent_writes": 80082,
+      "db_bytes": 113405952,
+      "bytes_per_doc": 1425.0,
+      "wal_bytes": 3699792,
+      "import_s": 139.07,
+      "rebuild_s": 2.88,
+      "mem_available_mib": 2406,
+      "queries": {
+        "n": 100,
+        "p50_ms": 0.807,
+        "p95_ms": 1.293,
+        "p99_ms": 1.547
+      },
+      "concurrent_write_query_p95_ms": 2.168
+    }
+  ],
+  "http_load": {
+    "ramps": {
+      "c1": {
+        "requests": 40,
+        "errors": 0,
+        "p50_ms": 6.301,
+        "p95_ms": 9.586,
+        "p99_ms": 9.964
+      },
+      "c4": {
+        "requests": 40,
+        "errors": 0,
+        "p50_ms": 20.026,
+        "p95_ms": 35.785,
+        "p99_ms": 70.544
+      },
+      "c8": {
+        "requests": 40,
+        "errors": 0,
+        "p50_ms": 36.819,
+        "p95_ms": 50.662,
+        "p99_ms": 61.728
+      }
+    },
+    "steady": {
+      "seconds": 60,
+      "requests": 300,
+      "errors": 0,
+      "error_rate": 0.0,
+      "client_p50_ms": 6.473,
+      "client_p95_ms": 104.301,
+      "client_p99_ms": 124.36
+    },
+    "server_metrics": {
+      "requests_total": 421,
+      "error_rate": 0.0,
+      "latency_ms": {
+        "p50": 4.895,
+        "p95": 98.731,
+        "p99": 122.305
+      },
+      "endpoints": {
+        "/health/live": 1,
+        "/v1/search": 360,
+        "/v1/suggest": 60
+      },
+      "statuses": {
+        "2xx": 421
+      }
+    },
+    "mem_available_mib_after": 2367
+  }
+}

@@ -1,0 +1,31 @@
+split	query	language	expected_title
+dev	مقاله درباره مریم میرزاخانی	fa	مریم میرزاخانی
+dev	مريم ميرزاخاني	en	Maryam Mirzakhani
+dev	Maryam Mirzakhani	fa	مریم میرزاخانی
+dev	"مدال فیلدز"	fa	مدال فیلدز
+dev	Fields Medal	en	Fields Medal
+dev	مدال فیلدز	en	Fields Medal
+dev	هندسه هذلولوی	fa	هندسه هذلولوی
+dev	Hyperbolic geometry	en	Hyperbolic geometry
+dev	سطح ریمانی	en	Riemann surface
+dev	"Riemann surface"	en	Riemann surface
+dev	برنهارت ریمان	fa	برنهارت ریمان
+dev	Bernhard Riemann	en	Bernhard Riemann
+dev	هندسه نااقلیدسی	en	Non-Euclidean geometry
+dev	Non-Euclidean geometry	fa	هندسه نااقلیدسی
+dev	الگوریتم چیست	fa	الگوریتم
+dev	Algorithm	en	Algorithm
+dev	اطلاعات بازیابی	fa	بازیابی اطلاعات
+dev	Information retrieval	en	Information retrieval
+dev	بازیابی اطلاعات	en	Information retrieval
+dev	یخچال هوشمند	fa	-
+dev	Martian terraforming	en	-
+test	خیام	fa	خیام
+test	Omar Khayyam	en	Omar Khayyam
+test	خیام	en	Omar Khayyam
+test	خزنده وب	fa	خزنده وب
+test	web crawler	en	Web crawler
+test	موتور جستجوی وب	fa	موتور جستجوی وب
+test	web search engine	en	Search engine
+test	"Search engine"	fa	موتور جستجوی وب
+test	Antarctic expedition	en	-
