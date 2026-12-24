@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Literal
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -22,15 +22,28 @@ MAX_LINE = 1024 * 1024
 DOI = re.compile(r"10\.[0-9]{4,9}/[^\s]+", re.I)
 
 
+_STRAY_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")
+
+
+def _encode_url_part(part: str, safe: str) -> str:
+    """Percent-encode non-ASCII/unsafe chars without double-encoding %XX."""
+    return quote(_STRAY_PERCENT.sub("%25", part), safe=safe)
+
+
 def canonical(url: str) -> str:
-    if len(url) > 4096 or re.search(r"[\s\\\x00-\x1f]", url):
+    if len(url) > 4096 or re.search(r"[\\\x00-\x1f\x7f]", url):
         raise ValueError("Invalid URL")
-    u = urlsplit(url)
+    u = urlsplit(url.strip())
     if u.scheme not in ("http", "https") or not u.hostname or u.username is not None:
         raise ValueError("Invalid source URL")
     host = u.hostname.lower()
     if ":" in host:
         host = f"[{host}]"
+    elif not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ValueError("Invalid source URL") from exc
     if u.port is not None and u.port != (443 if u.scheme == "https" else 80):
         host += f":{u.port}"
     params = [
@@ -38,7 +51,9 @@ def canonical(url: str) -> str:
         for v in u.query.split("&")
         if v and not v.lower().startswith(("utm_", "fbclid=", "gclid="))
     ]
-    return urlunsplit((u.scheme, host, u.path or "/", "&".join(params), ""))
+    path = _encode_url_part(u.path or "/", safe="/%:@!$&'()*+,;=~-._")
+    query = _encode_url_part("&".join(params), safe="/%:@!$&'()*+,;=~-._?+")
+    return urlunsplit((u.scheme, host, path, query, ""))
 
 
 def origin_of(url: str) -> str:
