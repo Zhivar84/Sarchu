@@ -72,6 +72,6 @@ uv run --frozen pytest -q --tb=short tests/test_sarchu_review.py
 
 </div>
 
-پس از اصلاح، `bash tools/check.sh` را اجرا کنید. در نسخهٔ اولیه به علت توقف اسکریپت در اولین فرمان ناموفق، بخش ارزیابی ۳۰ پرسش فقط پس از موفقیت pytest اجرا می‌شود. برای اجرای مستقل آن از `uv run --frozen python tools/evaluate.py` استفاده کنید. جزئیات تحویل در [راهنمای ایجنت](../FIX_PROMPT.md) آمده است.
+پس از اصلاح، `bash tools/check.sh` را اجرا کنید. در نسخهٔ اولیه به علت توقف اسکریپت در اولین فرمان ناموفق، بخش ارزیابی ۳۰ پرسش فقط پس از موفقیت pytest اجرا می‌شود. برای اجرای مستقل آن از `uv run --frozen python tools/evaluate.py` استفاده کنید. جزئیات تحویل در [راهنمای ایجنت](handoffs/FIX_PROMPT.md) آمده است.
 
 </div>

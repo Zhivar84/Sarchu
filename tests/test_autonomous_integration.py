@@ -28,10 +28,18 @@ from sarchu.providers import (
     ProviderPolicy,
     ResilientProviderRunner,
 )
+from sarchu.resources import ResourceSample
 from sarchu.search import Search, retrieve
 from sarchu.store import Document, database, upsert
 
 T0 = 1_767_225_600.0
+
+
+def _healthy_resources(_path):
+    # Persistence is gated on host disk/memory; keep the test hermetic on small runners.
+    return ResourceSample(32 << 30, 64 << 30, 1024, 4096, 32, 0)
+
+
 UA = "SarchuBot/0.3 (+mailto:ops@example.org)"
 
 
@@ -218,6 +226,7 @@ def test_default_local_orchestrate_matches_retrieve_order(tmp_path):
 def test_e2e_api_stream_persist_and_offline_restart_plus_non_storable_isolation(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr("sarchu.orchestrator.sample_system_resources", _healthy_resources)
     db_path = tmp_path / "e2e.db"
     with database(db_path, write=True) as db:
         set_global_pause(db, False, reason="integration-test", now=T0)

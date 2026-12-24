@@ -15,6 +15,7 @@ from sarchu.providers import (
     WikipediaProvider,
     build_online_providers,
 )
+from sarchu.resources import ResourceSample
 from sarchu.store import Document, database, upsert
 
 ENDPOINT = "/v1/search/orchestrate"
@@ -62,6 +63,11 @@ def _wiki(path, monkeypatch):
         ).encode()
 
     monkeypatch.setattr(WikipediaProvider, "_get_bytes", transport)
+    # Persistence is gated on host disk/memory; keep the test hermetic on small runners.
+    monkeypatch.setattr(
+        "sarchu.orchestrator.sample_system_resources",
+        lambda _path: ResourceSample(32 << 30, 64 << 30, 1024, 4096, 32, 0),
+    )
     return TestClient(create_app(path))
 
 
